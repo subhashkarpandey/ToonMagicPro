@@ -26,6 +26,10 @@ jobs:
 
       - name: Build APK with Buildozer
         run: |
+          buildozer android debug || true
+          SDK="$HOME/.buildozer/android/platform/android-sdk"
+          yes | "$SDK/tools/bin/sdkmanager" --sdk_root="$SDK" "build-tools;33.0.2" "platforms;android-33" "platform-tools"
+          yes | "$SDK/tools/bin/sdkmanager" --sdk_root="$SDK" --licenses
           buildozer android debug
 
       - name: Upload APK artifact
