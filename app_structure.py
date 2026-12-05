@@ -3,11 +3,25 @@ import shutil
 import time
 import glob
 import random
-import tkinter as tk
-from tkinter import filedialog
+import wave
 import numpy as np
-import sounddevice as sd
-from scipy.io.wavfile import write as wav_write
+
+try:
+    import tkinter as tk
+    from tkinter import filedialog
+except Exception:
+    tk = None
+    filedialog = None
+
+try:
+    import sounddevice as sd
+except Exception:
+    sd = None
+
+try:
+    from scipy.io.wavfile import write as scipy_wav_write
+except Exception:
+    scipy_wav_write = None
 
 from kivy.app import App
 from kivy.core.window import Window
@@ -33,6 +47,30 @@ from timeline_tools.timeline_manager import TimelineFrameCard, blend_two_frames,
 from styles_skills.motion_and_vfx import SCREEN_VFX_15, draw_screen_vfx
 
 Window.size = (390, 750)
+
+
+def write_wav_safe(filepath, sample_rate, samples_int16):
+    if scipy_wav_write is not None:
+        scipy_wav_write(filepath, sample_rate, samples_int16)
+        return
+    with wave.open(filepath, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(int(sample_rate))
+        wf.writeframes(samples_int16.tobytes())
+
+
+def pick_file_safe(title="Select File", filetypes=None):
+    if tk is not None and filedialog is not None:
+        try:
+            root_tk = tk.Tk()
+            root_tk.withdraw()
+            file_path = filedialog.askopenfilename(title=title, filetypes=filetypes or [("All Files", "*.*")])
+            root_tk.destroy()
+            return file_path
+        except Exception:
+            return ""
+    return ""
 
 
 class VerticalZoomLine(FloatLayout):
@@ -279,12 +317,10 @@ class BgSelectScreen(Screen):
                 card.rect = RoundedRectangle(pos=card.pos, size=card.size, radius=[12])
 
     def import_custom_bg(self, *args):
-        root_tk = tk.Tk()
-        root_tk.withdraw()
-        file_path = filedialog.askopenfilename(title="Apna Background Chunein", filetypes=[("Images", "*.png *.jpg *.jpeg *.webp")])
-        root_tk.destroy()
+        file_path = pick_file_safe(title="Apna Background Chunein", filetypes=[("Images", "*.png *.jpg *.jpeg *.webp")])
         if file_path and os.path.exists(file_path):
             ext = os.path.splitext(file_path)[1]
+            os.makedirs("assets", exist_ok=True)
             dest = f"assets/custom_bg_{int(time.time())}{ext}"
             shutil.copy(file_path, dest)
             self.selected_bg_path = dest
@@ -394,12 +430,10 @@ class CharSelectScreen(Screen):
                 card.rect = RoundedRectangle(pos=card.pos, size=card.size, radius=[14])
 
     def import_custom_character(self, *args):
-        root_tk = tk.Tk()
-        root_tk.withdraw()
-        file_path = filedialog.askopenfilename(title="Apna Cartoon PNG Chunein", filetypes=[("PNG Image", "*.png *.jpg *.jpeg")])
-        root_tk.destroy()
+        file_path = pick_file_safe(title="Apna Cartoon PNG Chunein", filetypes=[("PNG Image", "*.png *.jpg *.jpeg")])
         if file_path and os.path.exists(file_path):
             cid = f"custom_char_{int(time.time())}"
+            os.makedirs("assets", exist_ok=True)
             for suffix in EXPRESSIONS_20:
                 shutil.copy(file_path, f"assets/{cid}_{suffix}.png")
             if len(self.selected_chars) < 10:
@@ -920,18 +954,17 @@ class StudioScreen(Screen):
         self.lib_popup.pos_hint = {'center_x': 0.5, 'y': -2}
 
     def import_into_current_library(self, *args):
-        root_tk = tk.Tk()
-        root_tk.withdraw()
         if self.current_lib_cat == "memes":
-            fpath = filedialog.askopenfilename(title="Apna Music/Meme Audio Chunein", filetypes=[("Audio", "*.wav *.mp3")])
+            fpath = pick_file_safe(title="Apna Music/Meme Audio Chunein", filetypes=[("Audio", "*.wav *.mp3")])
             if fpath and os.path.exists(fpath):
+                os.makedirs("assets/sfx", exist_ok=True)
                 shutil.copy(fpath, f"assets/sfx/custom_{int(time.time())}{os.path.splitext(fpath)[1]}")
         else:
-            fpath = filedialog.askopenfilename(title="Apna Sticker/Vehicle PNG Chunein", filetypes=[("Images", "*.png *.jpg *.jpeg")])
+            fpath = pick_file_safe(title="Apna Sticker/Vehicle PNG Chunein", filetypes=[("Images", "*.png *.jpg *.jpeg")])
             if fpath and os.path.exists(fpath):
                 folder = "vehicles" if self.current_lib_cat == "vehicles" else "stickers"
+                os.makedirs(f"assets/{folder}", exist_ok=True)
                 shutil.copy(fpath, f"assets/{folder}/custom_{int(time.time())}.png")
-        root_tk.destroy()
         self.open_library_browser(self.current_lib_cat)
 
     def play_meme_sound(self, wav_path):
@@ -973,10 +1006,7 @@ class StudioScreen(Screen):
 
     def menu_import_image(self, *args):
         self.toggle_add_item_popup()
-        root_tk = tk.Tk()
-        root_tk.withdraw()
-        fpath = filedialog.askopenfilename(title="Image/GIF Chunein", filetypes=[("Images", "*.png *.jpg *.jpeg *.gif")])
-        root_tk.destroy()
+        fpath = pick_file_safe(title="Image/GIF Chunein", filetypes=[("Images", "*.png *.jpg *.jpeg *.gif")])
         if fpath and os.path.exists(fpath):
             obj = LiveVehicleWidget(fpath, auto_drive=False)
             obj.pos = (self.stage.center_x - 40, self.stage.center_y - 40)
@@ -1256,14 +1286,16 @@ class StudioScreen(Screen):
         actor.is_speaking = True
         actor.refresh_face()
         actor.layout_parts()
-        try:
-            dev_info = sd.query_devices(kind='input')
-            self.sample_rate = int(dev_info.get('default_samplerate', 44100))
-            self.stream = sd.InputStream(samplerate=self.sample_rate, channels=1, callback=self.audio_callback)
-            self.stream.start()
-        except Exception as e:
-            print("Mic fallback:", e)
-            self.stream = None
+        self.stream = None
+        if sd is not None:
+            try:
+                dev_info = sd.query_devices(kind='input')
+                self.sample_rate = int(dev_info.get('default_samplerate', 44100))
+                self.stream = sd.InputStream(samplerate=self.sample_rate, channels=1, callback=self.audio_callback)
+                self.stream.start()
+            except Exception as e:
+                print("Mic fallback:", e)
+                self.stream = None
         Clock.schedule_interval(self.live_record_tick, 0.08)
 
     def stop_hold_mic(self, actor):
@@ -1288,7 +1320,6 @@ class StudioScreen(Screen):
         if not self.is_recording:
             return
         self.rec_tick_count += 1
-        # असली लिप-सिंक: आवाज़ आने पर मुँह खुलता है और थमने पर बंद होता है
         speaking = (self.current_volume > 0.012)
         if self.active_actor:
             if self.active_actor.is_speaking != speaking:
@@ -1301,7 +1332,6 @@ class StudioScreen(Screen):
         audio = np.concatenate(self.audio_chunks, axis=0).astype(np.float32)
         vname, pitch_factor = VOICE_PROFILES[self.active_actor.voice_idx] if self.active_actor else ("Ladka", 1.0)
 
-        # असली वॉयस चेंजर: पिच शिफ्ट + कैरेक्टर के हिसाब से हल्का फ़ॉर्मेंट/टोन बदलाव
         if abs(pitch_factor - 1.0) > 0.01:
             old_len = len(audio)
             new_len = max(1, int(old_len / pitch_factor))
@@ -1313,12 +1343,10 @@ class StudioScreen(Screen):
 
         flat = audio.flatten()
         if vname in ("Dada", "Dadi"):
-            # बुजुर्ग आवाज़ के लिए हल्का कंपन (tremolo)
             t = np.arange(len(flat), dtype=np.float32) / float(max(1, self.sample_rate))
             flat = flat * (0.88 + 0.12 * np.sin(2.0 * np.pi * 5.5 * t))
         elif vname in ("Bacha", "Bachi", "Ladki", "Aunty"):
-            # पतली/ऊँची आवाज़ के लिए ब्राइटनेस
             flat = np.tanh(flat * 1.15) * 0.92
 
-        wav_write("temp_voice.wav", self.sample_rate, np.int16(np.clip(flat, -1.0, 1.0) * 32767))
+        write_wav_safe("temp_voice.wav", self.sample_rate, np.int16(np.clip(flat, -1.0, 1.0) * 32767))
         
