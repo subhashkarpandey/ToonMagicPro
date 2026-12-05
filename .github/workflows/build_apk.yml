@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout code
@@ -26,6 +26,7 @@ jobs:
 
       - name: Build APK with Buildozer
         run: |
+          sed -i 's/^#*\s*android\.archs\s*=.*/android.archs = arm64-v8a/' buildozer.spec
           buildozer android debug || true
           SDK="$HOME/.buildozer/android/platform/android-sdk"
           yes | "$SDK/tools/bin/sdkmanager" --sdk_root="$SDK" "build-tools;33.0.2" "platforms;android-33" "platform-tools"
