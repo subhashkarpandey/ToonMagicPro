@@ -129,10 +129,14 @@ class VerticalZoomLine(FloatLayout):
 class SplashScreen(Screen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        root = FloatLayout()
+        root = FloatLayout(size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
         with root.canvas.before:
             Color(0.08, 0.08, 0.09, 1)
-            Rectangle(size=(2500, 2500), pos=(0, 0))
+            self.bg_rect = Rectangle(size=root.size, pos=root.pos)
+        root.bind(
+            pos=lambda inst, val: setattr(self.bg_rect, 'pos', val),
+            size=lambda inst, val: setattr(self.bg_rect, 'size', val),
+        )
         root.add_widget(Label(
             text="[b][color=ff6200]ToonMagic[/color][/b]\n[size=15][color=e5e5e5]Create Your Own Cartoon Movies[/color][/size]",
             markup=True, font_size='30sp', halign='center', pos_hint={'center_x': 0.5, 'center_y': 0.68}
@@ -150,7 +154,6 @@ class SplashScreen(Screen):
         self.step = 0
 
     def on_enter(self):
-        Window.size = (390, 750)
         self.step = 0
         Clock.schedule_interval(self.animate_loader, 0.3)
 
@@ -166,38 +169,62 @@ class SplashScreen(Screen):
 class HomeScreen(Screen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        root = FloatLayout()
+        root = FloatLayout(size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
         with root.canvas.before:
             Color(0.08, 0.08, 0.09, 1)
-            Rectangle(size=(2500, 2500), pos=(0, 0))
+            self.bg_rect = Rectangle(size=root.size, pos=root.pos)
+        root.bind(
+            pos=lambda inst, val: setattr(self.bg_rect, 'pos', val),
+            size=lambda inst, val: setattr(self.bg_rect, 'size', val),
+        )
         if os.path.exists("assets/home_hero.png"):
-            root.add_widget(Image(source="assets/home_hero.png", size_hint=(0.58, 0.40), pos_hint={'center_x': 0.5, 'center_y': 0.58}))
-        root.add_widget(Label(text="Click on the add button below\n\nto create your story",
-                              font_size='16sp', halign='center', color=(0.9, 0.9, 0.9, 1), pos_hint={'center_x': 0.5, 'center_y': 0.33}))
+            root.add_widget(Image(
+                source="assets/home_hero.png",
+                size_hint=(0.62, 0.38),
+                pos_hint={'center_x': 0.5, 'center_y': 0.60},
+                allow_stretch=True,
+                keep_ratio=True,
+            ))
+        root.add_widget(Label(
+            text="Click on the add button below\n\nto create your story",
+            font_size='16sp',
+            halign='center',
+            valign='middle',
+            color=(0.9, 0.9, 0.9, 1),
+            size_hint=(0.88, 0.16),
+            pos_hint={'center_x': 0.5, 'center_y': 0.34},
+        ))
         nav_bg = FloatLayout(size_hint=(1, 0.12), pos_hint={'x': 0, 'y': 0})
         with nav_bg.canvas.before:
             Color(0.11, 0.11, 0.13, 1)
-            Rectangle(pos=(0, 0), size=(2500, 95))
-        nav_bg.add_widget(Label(text="Feed", font_size='14sp', color=(1, 0.6, 0, 1), bold=True, pos_hint={'center_x': 0.22, 'center_y': 0.48}))
-        nav_bg.add_widget(Label(text="Profile", font_size='14sp', color=(0.7, 0.7, 0.7, 1), pos_hint={'center_x': 0.78, 'center_y': 0.48}))
+            self.nav_rect = Rectangle(pos=nav_bg.pos, size=nav_bg.size)
+        nav_bg.bind(
+            pos=lambda inst, val: setattr(self.nav_rect, 'pos', val),
+            size=lambda inst, val: setattr(self.nav_rect, 'size', val),
+        )
+        nav_bg.add_widget(Label(text="Feed", font_size='14sp', color=(1, 0.6, 0, 1), bold=True, pos_hint={'center_x': 0.22, 'center_y': 0.5}))
+        nav_bg.add_widget(Label(text="Profile", font_size='14sp', color=(0.7, 0.7, 0.7, 1), pos_hint={'center_x': 0.78, 'center_y': 0.5}))
         root.add_widget(nav_bg)
-        btn_plus = RoundedBtn(text="+", font_size='32sp', bold=True, bg_color=(1, 0.58, 0, 1), radius=34,
-                              size_hint=(None, None), size=(68, 68), pos_hint={'center_x': 0.5, 'y': 0.065})
+        btn_plus = RoundedBtn(
+            text="+", font_size='32sp', bold=True, bg_color=(1, 0.58, 0, 1), radius=34,
+            size_hint=(None, None), size=(68, 68), pos_hint={'center_x': 0.5, 'y': 0.065}
+        )
         btn_plus.bind(on_press=lambda x: setattr(self.manager, 'current', 'create_new'))
         root.add_widget(btn_plus)
         self.add_widget(root)
-
-    def on_enter(self):
-        Window.size = (390, 750)
 
 
 class CreateNewScreen(Screen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        root = FloatLayout()
+        root = FloatLayout(size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
         with root.canvas.before:
             Color(0.08, 0.08, 0.09, 1)
-            Rectangle(size=(2500, 2500), pos=(0, 0))
+            self.bg_rect = Rectangle(size=root.size, pos=root.pos)
+        root.bind(
+            pos=lambda inst, val: setattr(self.bg_rect, 'pos', val),
+            size=lambda inst, val: setattr(self.bg_rect, 'size', val),
+        )
         root.add_widget(Label(text="Create New", font_size='20sp', bold=True, pos_hint={'center_x': 0.5, 'y': 0.43}))
         btn_close = Button(text="X", font_size='20sp', bold=True, background_normal='', background_color=(0, 0, 0, 0),
                            size_hint=(0.12, 0.06), pos_hint={'x': 0.85, 'y': 0.90})
@@ -215,12 +242,8 @@ class CreateNewScreen(Screen):
         root.add_widget(btn_land)
         self.add_widget(root)
 
-    def on_enter(self):
-        Window.size = (390, 750)
-
     def open_bg_selector(self, mode):
         App.get_running_app().movie_mode = mode
-        Window.size = (940, 500) if mode == "landscape" else (410, 760)
         self.manager.current = 'bg_select'
 
 
@@ -229,10 +252,14 @@ class BgSelectScreen(Screen):
         super().__init__(**kwargs)
         self.selected_bg_path = "assets/bg_01_village.png"
         self.cards = {}
-        self.root_layout = FloatLayout()
+        self.root_layout = FloatLayout(size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
         with self.root_layout.canvas.before:
             Color(0.08, 0.08, 0.09, 1)
-            Rectangle(size=(2500, 2500), pos=(0, 0))
+            self.bg_rect = Rectangle(size=self.root_layout.size, pos=self.root_layout.pos)
+        self.root_layout.bind(
+            pos=lambda inst, val: setattr(self.bg_rect, 'pos', val),
+            size=lambda inst, val: setattr(self.bg_rect, 'size', val),
+        )
         self.btn_back = RoundedBtn(text="<-", font_size='17sp', bg_color=(0.16, 0.16, 0.2, 1), radius=12,
                                    size_hint=(0.12, 0.08), pos_hint={'x': 0.03, 'y': 0.90})
         self.btn_back.bind(on_press=lambda x: setattr(self.manager, 'current', 'create_new'))
@@ -333,10 +360,14 @@ class CharSelectScreen(Screen):
         super().__init__(**kwargs)
         self.selected_chars = ["c03_ramu", "c04_sethji"]
         self.char_cards = {}
-        self.root = FloatLayout()
+        self.root = FloatLayout(size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
         with self.root.canvas.before:
             Color(0.08, 0.08, 0.09, 1)
-            Rectangle(size=(2500, 2500), pos=(0, 0))
+            self.bg_rect = Rectangle(size=self.root.size, pos=self.root.pos)
+        self.root.bind(
+            pos=lambda inst, val: setattr(self.bg_rect, 'pos', val),
+            size=lambda inst, val: setattr(self.bg_rect, 'size', val),
+        )
         self.btn_back = RoundedBtn(text="<-", font_size='17sp', bg_color=(0.16, 0.16, 0.2, 1), radius=12,
                                    size_hint=(0.10, 0.08), pos_hint={'x': 0.03, 'y': 0.90})
         self.btn_back.bind(on_press=lambda x: setattr(self.manager, 'current', 'bg_select'))
@@ -473,10 +504,14 @@ class StudioScreen(Screen):
         self._play_sub_step = 0
         self._play_total_sub_steps = 14
 
-        self.root = FloatLayout()
+        self.root = FloatLayout(size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
         with self.root.canvas.before:
             Color(0.06, 0.06, 0.07, 1)
-            Rectangle(size=(2500, 2500), pos=(0, 0))
+            self.bg_rect = Rectangle(size=self.root.size, pos=self.root.pos)
+        self.root.bind(
+            pos=lambda inst, val: setattr(self.bg_rect, 'pos', val),
+            size=lambda inst, val: setattr(self.bg_rect, 'size', val),
+        )
 
         self.stage = FloatLayout(size_hint=(0.72, 0.62), pos_hint={'x': 0.14, 'y': 0.35})
         self.root.add_widget(self.stage)
@@ -1349,4 +1384,3 @@ class StudioScreen(Screen):
             flat = np.tanh(flat * 1.15) * 0.92
 
         write_wav_safe("temp_voice.wav", self.sample_rate, np.int16(np.clip(flat, -1.0, 1.0) * 32767))
-        
