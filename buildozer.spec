@@ -16,6 +16,7 @@ fullscreen = 0
 android.permissions = INTERNET,RECORD_AUDIO,WRITE_EXTERNAL_STORAGE,READ_EXTERNAL_STORAGE
 
 android.api = 33
+android.gradle_dependencies = org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22
 android.minapi = 24
 android.ndk = 25b
 android.sdk_build_tools_version = 33.0.2
