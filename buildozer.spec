@@ -9,8 +9,7 @@ source.include_exts = py,png,jpg,jpeg,webp,wav,mp3,ttf,atlas,txt
 
 version = 0.1
 
-requirements = python3,kivy
-
+requirements = python3,kivy,charset-normalizer==3.4.4
 orientation = portrait
 fullscreen = 0
 
