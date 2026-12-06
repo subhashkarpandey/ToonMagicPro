@@ -73,6 +73,18 @@ def pick_file_safe(title="Select File", filetypes=None):
     return ""
 
 
+def attach_full_screen_root(screen, root):
+    root.size_hint = (None, None)
+    root.pos = screen.pos
+    root.size = screen.size
+
+    def _sync_root(*args):
+        root.pos = screen.pos
+        root.size = screen.size
+
+    screen.bind(pos=_sync_root, size=_sync_root)
+
+
 class VerticalZoomLine(FloatLayout):
     def __init__(self, on_scale_change, **kwargs):
         super().__init__(**kwargs)
@@ -129,7 +141,8 @@ class VerticalZoomLine(FloatLayout):
 class SplashScreen(Screen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        root = FloatLayout(size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
+        root = FloatLayout()
+        attach_full_screen_root(self, root)
         with root.canvas.before:
             Color(0.08, 0.08, 0.09, 1)
             self.bg_rect = Rectangle(size=root.size, pos=root.pos)
@@ -169,7 +182,8 @@ class SplashScreen(Screen):
 class HomeScreen(Screen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        root = FloatLayout(size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
+        root = FloatLayout()
+        attach_full_screen_root(self, root)
         with root.canvas.before:
             Color(0.08, 0.08, 0.09, 1)
             self.bg_rect = Rectangle(size=root.size, pos=root.pos)
@@ -217,7 +231,8 @@ class HomeScreen(Screen):
 class CreateNewScreen(Screen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        root = FloatLayout(size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
+        root = FloatLayout()
+        attach_full_screen_root(self, root)
         with root.canvas.before:
             Color(0.08, 0.08, 0.09, 1)
             self.bg_rect = Rectangle(size=root.size, pos=root.pos)
@@ -252,7 +267,8 @@ class BgSelectScreen(Screen):
         super().__init__(**kwargs)
         self.selected_bg_path = "assets/bg_01_village.png"
         self.cards = {}
-        self.root_layout = FloatLayout(size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
+        self.root_layout = FloatLayout()
+        attach_full_screen_root(self, self.root_layout)
         with self.root_layout.canvas.before:
             Color(0.08, 0.08, 0.09, 1)
             self.bg_rect = Rectangle(size=self.root_layout.size, pos=self.root_layout.pos)
@@ -360,7 +376,8 @@ class CharSelectScreen(Screen):
         super().__init__(**kwargs)
         self.selected_chars = ["c03_ramu", "c04_sethji"]
         self.char_cards = {}
-        self.root = FloatLayout(size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
+        self.root = FloatLayout()
+        attach_full_screen_root(self, self.root)
         with self.root.canvas.before:
             Color(0.08, 0.08, 0.09, 1)
             self.bg_rect = Rectangle(size=self.root.size, pos=self.root.pos)
@@ -504,7 +521,8 @@ class StudioScreen(Screen):
         self._play_sub_step = 0
         self._play_total_sub_steps = 14
 
-        self.root = FloatLayout(size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
+        self.root = FloatLayout()
+        attach_full_screen_root(self, self.root)
         with self.root.canvas.before:
             Color(0.06, 0.06, 0.07, 1)
             self.bg_rect = Rectangle(size=self.root.size, pos=self.root.pos)
