@@ -24,6 +24,16 @@ jobs:
           sudo apt-get install -y git zip unzip openjdk-17-jdk python3-pip autoconf automake libtool libltdl-dev pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev cmake libffi-dev libssl-dev gettext ccache
           pip install --upgrade pip wheel setuptools cython==0.29.36 buildozer
 
+      - name: Extract assets zip if present
+        run: |
+          if [ -f assets.zip ]; then
+            mkdir -p assets
+            unzip -o assets.zip -d .
+            if [ -d assets/assets ]; then
+              cp -rn assets/assets/* assets/ || true
+            fi
+          fi
+
       - name: Build APK with Buildozer
         run: |
           sed -i 's/\r$//' buildozer.spec
