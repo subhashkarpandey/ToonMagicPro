@@ -46,8 +46,6 @@ from characters.actor_rig import (
 from timeline_tools.timeline_manager import TimelineFrameCard, blend_two_frames, split_frame_file
 from styles_skills.motion_and_vfx import SCREEN_VFX_15, draw_screen_vfx
 
-Window.size = (390, 750)
-
 
 def write_wav_safe(filepath, sample_rate, samples_int16):
     if scipy_wav_write is not None:
@@ -74,15 +72,21 @@ def pick_file_safe(title="Select File", filetypes=None):
 
 
 def attach_full_screen_root(screen, root):
+    screen.size_hint = (1, 1)
+    screen.pos_hint = {'x': 0, 'y': 0}
     root.size_hint = (None, None)
-    root.pos = screen.pos
-    root.size = screen.size
 
     def _sync_root(*args):
-        root.pos = screen.pos
-        root.size = screen.size
+        w = float(Window.width) if Window.width and Window.width > 10 else float(screen.width)
+        h = float(Window.height) if Window.height and Window.height > 10 else float(screen.height)
+        root.pos = (0, 0)
+        root.size = (w, h)
 
-    screen.bind(pos=_sync_root, size=_sync_root)
+    _sync_root()
+    Clock.schedule_once(_sync_root, 0)
+    Clock.schedule_once(_sync_root, 0.2)
+    screen.bind(pos=_sync_root, size=_sync_root, on_pre_enter=_sync_root, on_enter=_sync_root)
+    Window.bind(size=_sync_root)
 
 
 class VerticalZoomLine(FloatLayout):
@@ -199,15 +203,17 @@ class HomeScreen(Screen):
                 allow_stretch=True,
                 keep_ratio=True,
             ))
-        root.add_widget(Label(
+        lbl_story = Label(
             text="Click on the add button below\n\nto create your story",
             font_size='16sp',
             halign='center',
             valign='middle',
             color=(0.9, 0.9, 0.9, 1),
-            size_hint=(0.88, 0.16),
+            size_hint=(0.92, 0.16),
             pos_hint={'center_x': 0.5, 'center_y': 0.34},
-        ))
+        )
+        lbl_story.bind(size=lambda inst, val: setattr(inst, 'text_size', (val[0], None)))
+        root.add_widget(lbl_story)
         nav_bg = FloatLayout(size_hint=(1, 0.12), pos_hint={'x': 0, 'y': 0})
         with nav_bg.canvas.before:
             Color(0.11, 0.11, 0.13, 1)
