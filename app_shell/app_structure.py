@@ -1,4 +1,5 @@
 import os
+import json
 import shutil
 import time
 import glob
@@ -24,6 +25,7 @@ except Exception:
     scipy_wav_write = None
 
 from kivy.app import App
+from kivy.utils import platform
 from kivy.core.window import Window
 from kivy.core.audio import SoundLoader
 from kivy.uix.screenmanager import Screen
@@ -45,6 +47,169 @@ from characters.actor_rig import (
 )
 from timeline_tools.timeline_manager import TimelineFrameCard, blend_two_frames, split_frame_file
 from styles_skills.motion_and_vfx import SCREEN_VFX_15, draw_screen_vfx
+
+FRAME_BETWEEN_EFFECTS = [
+    "None",
+    "Fade Cross",
+    "Flash Cut",
+    "Zoom In",
+    "Slide Left",
+    "Shake Hit",
+]
+
+
+def make_round_btn(text="", bg_color=(0.18, 0.18, 0.24, 0.88), border_col=None, font_size='14sp', color=(1, 1, 1, 1)):
+    """Helper for clean rounded/circular symbol buttons."""
+    return RoundedBtn(
+        text=text,
+        font_size=font_size,
+        bold=True,
+        bg_color=bg_color,
+        border_col=border_col,
+        color=color,
+        radius=28,
+    )
+
+
+def draw_blur_wallpaper_theme(canvas, pos, size, accent=(1.0, 0.56, 0.18)):
+    """Soft blurry wallpaper with diffused rings & glass overlay across all screens."""
+    x, y = pos
+    w, h = size
+    ar, ag, ab = accent
+    canvas.clear()
+    with canvas:
+        Color(0.07, 0.07, 0.09, 1.0)
+        Rectangle(pos=(x, y), size=(w, h))
+
+        # Upper diffused concentric blur rings (matching wallpaper look)
+        cx_top = x + w * 0.50
+        cy_top = y + h * 0.66
+        base_r = min(w, h) * 0.62
+        for scale, alpha, col in [
+            (1.00, 0.045, (ar, ag, ab)),
+            (0.76, 0.060, (ar, ag, ab)),
+            (0.54, 0.075, (ar, ag, ab)),
+            (0.34, 0.055, (1.0, 0.72, 0.35)),
+        ]:
+            d = base_r * scale
+            Color(col[0], col[1], col[2], alpha)
+            Ellipse(pos=(cx_top - d * 0.5, cy_top - d * 0.5), size=(d, d))
+
+        # Lower soft ambient blur aura
+        cx_bot = x + w * 0.36
+        cy_bot = y + h * 0.20
+        bot_r = min(w, h) * 0.58
+        for scale, alpha in [(1.0, 0.04), (0.72, 0.06), (0.46, 0.075)]:
+            d2 = bot_r * scale
+            Color(0.24, 0.45, 0.86, alpha)
+            Ellipse(pos=(cx_bot - d2 * 0.5, cy_bot - d2 * 0.5), size=(d2, d2))
+
+        # Light frosted blur veil so cards & characters stay crisp
+        Color(0.09, 0.09, 0.12, 0.48)
+        Rectangle(pos=(x, y), size=(w, h))
+
+
+def style_frosted_panel(widget, fill_rgba=(0.14, 0.14, 0.19, 0.68), border_rgba=(1.0, 1.0, 1.0, 0.14), radius=20):
+    """Apply soft frosted translucent styling to panels/cards."""
+    def _redraw(*args):
+        widget.canvas.before.clear()
+        with widget.canvas.before:
+            Color(*fill_rgba)
+            RoundedRectangle(pos=widget.pos, size=widget.size, radius=[radius])
+            Color(*border_rgba)
+            Line(rounded_rectangle=(widget.x, widget.y, widget.width, widget.height, radius), width=1.1)
+    widget.bind(pos=_redraw, size=_redraw)
+    _redraw()
+
+
+def get_customer_export_dir():
+    """Return customer phone storage folder on Android or local folder on Desktop."""
+    if platform == 'android':
+        candidates = [
+            "/storage/emulated/0/Download/ToonMagicPro",
+            "/storage/emulated/0/DCIM/ToonMagicPro",
+        ]
+        try:
+            from android.storage import primary_external_storage_path
+            ext = primary_external_storage_path()
+            candidates.insert(0, os.path.join(ext, "Download", "ToonMagicPro"))
+            candidates.append(os.path.join(ext, "DCIM", "ToonMagicPro"))
+        except Exception:
+            pass
+        for path in candidates:
+            try:
+                os.makedirs(path, exist_ok=True)
+                if os.access(path, os.W_OK):
+                    return path
+            except Exception:
+                continue
+    out_dir = os.path.abspath("exported_movies")
+    os.makedirs(out_dir, exist_ok=True)
+    return out_dir
+
+
+def save_unlimited_movie_package(frames, bg_path="", movie_title="My Movie"):
+    """Save unlimited exports without quota blocks into customer storage."""
+    out_root = get_customer_export_dir()
+    safe_name = "".join(ch if ch.isalnum() or ch in (" ", "_", "-") else "_" for ch in (movie_title or "My Movie")).strip() or "My_Movie"
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    proj_dir = os.path.join(out_root, f"{safe_name}_{stamp}")
+    os.makedirs(proj_dir, exist_ok=True)
+
+    saved_frames = []
+    for idx, fr in enumerate(frames or []):
+        src = fr.get("path", "")
+        fx = fr.get("between_fx", "None")
+        dst_path = os.path.join(proj_dir, f"frame_{idx + 1:03d}.png")
+        if src and os.path.exists(src):
+            try:
+                shutil.copy2(src, dst_path)
+            except Exception:
+                pass
+        saved_frames.append({
+            "index": idx + 1,
+            "file": os.path.basename(dst_path) if os.path.exists(dst_path) else "",
+            "between_fx": fx,
+            "char_name": fr.get("char_name", ""),
+        })
+
+    manifest = {
+        "title": movie_title,
+        "exported_at": stamp,
+        "background": bg_path,
+        "total_frames": len(saved_frames),
+        "frames": saved_frames,
+    }
+    try:
+        with open(os.path.join(proj_dir, "movie_export.json"), "w", encoding="utf-8") as f:
+            json.dump(manifest, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+    return proj_dir
+
+
+def apply_movie_orientation(mode):
+    """Apply 16:9 (landscape) or 9:16 (portrait) orientation on Android & Desktop."""
+    is_land = (mode == "landscape")
+    if platform == 'android':
+        try:
+            from jnius import autoclass
+            PythonActivity = autoclass('org.kivy.android.PythonActivity')
+            ActivityInfo = autoclass('android.content.pm.ActivityInfo')
+            activity = PythonActivity.mActivity
+            if activity is not None:
+                req = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE if is_land else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                activity.setRequestedOrientation(req)
+        except Exception:
+            pass
+    else:
+        try:
+            if is_land:
+                Window.size = (844, 420)
+            else:
+                Window.size = (390, 844)
+        except Exception:
+            pass
 
 
 def write_wav_safe(filepath, sample_rate, samples_int16):
@@ -110,13 +275,13 @@ class VerticalZoomLine(FloatLayout):
         top_y = self.y + self.height - 18
         knob_y = bot_y + (top_y - bot_y) * self.ratio
         with self.canvas:
-            Color(0.09, 0.09, 0.12, 0.92)
-            RoundedRectangle(pos=self.pos, size=self.size, radius=[18])
-            Color(0.45, 0.45, 0.52, 0.9)
+            Color(0.12, 0.12, 0.17, 0.86)
+            RoundedRectangle(pos=self.pos, size=self.size, radius=[22])
+            Color(0.60, 0.60, 0.70, 0.72)
             Line(points=[track_x, bot_y, track_x, top_y], width=3.0, cap='round')
             Color(1.0, 0.58, 0.0, 1.0)
             Line(points=[track_x, bot_y, track_x, knob_y], width=3.5, cap='round')
-            Color(1.0, 0.72, 0.15, 1.0)
+            Color(1.0, 0.75, 0.22, 1.0)
             Ellipse(pos=(track_x - 10, knob_y - 10), size=(20, 20))
 
     def _update_ratio_from_y(self, ty):
@@ -147,15 +312,13 @@ class SplashScreen(Screen):
         super().__init__(**kwargs)
         root = FloatLayout()
         attach_full_screen_root(self, root)
-        with root.canvas.before:
-            Color(0.08, 0.08, 0.09, 1)
-            self.bg_rect = Rectangle(size=root.size, pos=root.pos)
         root.bind(
-            pos=lambda inst, val: setattr(self.bg_rect, 'pos', val),
-            size=lambda inst, val: setattr(self.bg_rect, 'size', val),
+            pos=lambda inst, val: draw_blur_wallpaper_theme(root.canvas.before, inst.pos, inst.size),
+            size=lambda inst, val: draw_blur_wallpaper_theme(root.canvas.before, inst.pos, inst.size),
         )
+        draw_blur_wallpaper_theme(root.canvas.before, root.pos, root.size)
         root.add_widget(Label(
-            text="[b][color=ff6200]ToonMagic[/color][/b]\n[size=15][color=e5e5e5]Create Your Own Cartoon Movies[/color][/size]",
+            text="[b][color=ff7722]ToonMagic[/color][/b]\n[size=15][color=f0f2f8]Create Your Own Cartoon Movies[/color][/size]",
             markup=True, font_size='30sp', halign='center', pos_hint={'center_x': 0.5, 'center_y': 0.68}
         ))
         if os.path.exists("assets/splash_art.png"):
@@ -163,7 +326,7 @@ class SplashScreen(Screen):
         bar_box = BoxLayout(orientation='horizontal', spacing=6, size_hint=(0.55, 0.008), pos_hint={'center_x': 0.5, 'center_y': 0.31})
         self.segments = []
         for i in range(4):
-            seg = Button(background_normal='', background_color=(1, 1, 1, 1) if i == 0 else (0.35, 0.35, 0.38, 1))
+            seg = Button(background_normal='', background_color=(1, 1, 1, 1) if i == 0 else (0.42, 0.42, 0.50, 0.7))
             bar_box.add_widget(seg)
             self.segments.append(seg)
         root.add_widget(bar_box)
@@ -171,6 +334,8 @@ class SplashScreen(Screen):
         self.step = 0
 
     def on_enter(self):
+        App.get_running_app().movie_mode = "portrait"
+        apply_movie_orientation("portrait")
         self.step = 0
         Clock.schedule_interval(self.animate_loader, 0.3)
 
@@ -188,13 +353,12 @@ class HomeScreen(Screen):
         super().__init__(**kwargs)
         root = FloatLayout()
         attach_full_screen_root(self, root)
-        with root.canvas.before:
-            Color(0.08, 0.08, 0.09, 1)
-            self.bg_rect = Rectangle(size=root.size, pos=root.pos)
         root.bind(
-            pos=lambda inst, val: setattr(self.bg_rect, 'pos', val),
-            size=lambda inst, val: setattr(self.bg_rect, 'size', val),
+            pos=lambda inst, val: draw_blur_wallpaper_theme(root.canvas.before, inst.pos, inst.size),
+            size=lambda inst, val: draw_blur_wallpaper_theme(root.canvas.before, inst.pos, inst.size),
         )
+        draw_blur_wallpaper_theme(root.canvas.before, root.pos, root.size)
+
         if os.path.exists("assets/home_hero.png"):
             root.add_widget(Image(
                 source="assets/home_hero.png",
@@ -208,126 +372,139 @@ class HomeScreen(Screen):
             font_size='16sp',
             halign='center',
             valign='middle',
-            color=(0.9, 0.9, 0.9, 1),
+            color=(0.94, 0.95, 0.98, 1),
             size_hint=(0.92, 0.16),
             pos_hint={'center_x': 0.5, 'center_y': 0.34},
         )
         lbl_story.bind(size=lambda inst, val: setattr(inst, 'text_size', (val[0], None)))
         root.add_widget(lbl_story)
+
         nav_bg = FloatLayout(size_hint=(1, 0.12), pos_hint={'x': 0, 'y': 0})
-        with nav_bg.canvas.before:
-            Color(0.11, 0.11, 0.13, 1)
-            self.nav_rect = Rectangle(pos=nav_bg.pos, size=nav_bg.size)
-        nav_bg.bind(
-            pos=lambda inst, val: setattr(self.nav_rect, 'pos', val),
-            size=lambda inst, val: setattr(self.nav_rect, 'size', val),
-        )
-        nav_bg.add_widget(Label(text="Feed", font_size='14sp', color=(1, 0.6, 0, 1), bold=True, pos_hint={'center_x': 0.22, 'center_y': 0.5}))
-        nav_bg.add_widget(Label(text="Profile", font_size='14sp', color=(0.7, 0.7, 0.7, 1), pos_hint={'center_x': 0.78, 'center_y': 0.5}))
+        style_frosted_panel(nav_bg, fill_rgba=(0.14, 0.14, 0.19, 0.72), border_rgba=(1.0, 1.0, 1.0, 0.14), radius=24)
+        nav_bg.add_widget(Label(text="Feed", font_size='14sp', color=(1, 0.65, 0.12, 1), bold=True, pos_hint={'center_x': 0.22, 'center_y': 0.5}))
+        nav_bg.add_widget(Label(text="Profile", font_size='14sp', color=(0.8, 0.82, 0.88, 1), pos_hint={'center_x': 0.78, 'center_y': 0.5}))
         root.add_widget(nav_bg)
-        btn_plus = RoundedBtn(
-            text="+", font_size='32sp', bold=True, bg_color=(1, 0.58, 0, 1), radius=34,
-            size_hint=(None, None), size=(68, 68), pos_hint={'center_x': 0.5, 'y': 0.065}
-        )
-        btn_plus.bind(on_press=lambda x: setattr(self.manager, 'current', 'create_new'))
+
+        btn_plus = make_round_btn(text="+", font_size='32sp', bg_color=(1, 0.58, 0.05, 1))
+        btn_plus.radius = 34
+        btn_plus.size_hint = (None, None)
+        btn_plus.size = (68, 68)
+        btn_plus.pos_hint = {'center_x': 0.5, 'y': 0.065}
+        btn_plus.bind(on_press=self.open_direct_studio)
         root.add_widget(btn_plus)
         self.add_widget(root)
+
+    def on_enter(self):
+        App.get_running_app().movie_mode = "portrait"
+        apply_movie_orientation("portrait")
+
+    def open_direct_studio(self, *args):
+        App.get_running_app().movie_mode = "portrait"
+        apply_movie_orientation("portrait")
+        bg_screen = self.manager.get_screen('bg_select')
+        char_screen = self.manager.get_screen('char_select')
+        studio = self.manager.get_screen('studio')
+        studio.setup_scene(bg_screen.selected_bg_path, char_screen.selected_chars)
+        self.manager.current = 'studio'
 
 
 class CreateNewScreen(Screen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        root = FloatLayout()
-        attach_full_screen_root(self, root)
-        with root.canvas.before:
-            Color(0.08, 0.08, 0.09, 1)
-            self.bg_rect = Rectangle(size=root.size, pos=root.pos)
-        root.bind(
-            pos=lambda inst, val: setattr(self.bg_rect, 'pos', val),
-            size=lambda inst, val: setattr(self.bg_rect, 'size', val),
-        )
-        root.add_widget(Label(text="Create New", font_size='20sp', bold=True, pos_hint={'center_x': 0.5, 'y': 0.43}))
-        btn_close = Button(text="X", font_size='20sp', bold=True, background_normal='', background_color=(0, 0, 0, 0),
-                           size_hint=(0.12, 0.06), pos_hint={'x': 0.85, 'y': 0.90})
-        btn_close.bind(on_press=lambda x: setattr(self.manager, 'current', 'home'))
-        root.add_widget(btn_close)
-        portrait_card = RoundedBtn(text="[u]Portrait[/u]\n\n[size=22][b]9:16[/b][/size]\n\n[size=13]Short Movie Creator[/size]",
-                                   markup=True, font_size='17sp', halign='center', bg_color=(0.13, 0.13, 0.15, 1),
-                                   border_col=(1, 0.55, 0, 1), radius=18, size_hint=(0.52, 0.34), pos_hint={'center_x': 0.5, 'center_y': 0.62})
-        portrait_card.bind(on_press=lambda x: self.open_bg_selector("portrait"))
-        root.add_widget(portrait_card)
-        btn_land = RoundedBtn(text="[b]Landscape[/b]\n[size=13][color=44aaff]16:9 (Long Movie)[/color][/size]",
-                              markup=True, font_size='16sp', halign='center', bg_color=(0.13, 0.13, 0.15, 1),
-                              border_col=(0.25, 0.65, 1, 1), radius=16, size_hint=(0.86, 0.13), pos_hint={'center_x': 0.5, 'y': 0.25})
-        btn_land.bind(on_press=lambda x: self.open_bg_selector("landscape"))
-        root.add_widget(btn_land)
-        self.add_widget(root)
 
-    def open_bg_selector(self, mode):
-        App.get_running_app().movie_mode = mode
-        self.manager.current = 'bg_select'
+    def on_enter(self):
+        bg_screen = self.manager.get_screen('bg_select')
+        char_screen = self.manager.get_screen('char_select')
+        studio = self.manager.get_screen('studio')
+        studio.setup_scene(bg_screen.selected_bg_path, char_screen.selected_chars)
+        self.manager.current = 'studio'
 
 
 class BgSelectScreen(Screen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.selected_bg_path = "assets/bg_01_village.png"
+        self.card_height = 120.0
+        self.all_cards = []
         self.cards = {}
         self.root_layout = FloatLayout()
         attach_full_screen_root(self, self.root_layout)
-        with self.root_layout.canvas.before:
-            Color(0.08, 0.08, 0.09, 1)
-            self.bg_rect = Rectangle(size=self.root_layout.size, pos=self.root_layout.pos)
         self.root_layout.bind(
-            pos=lambda inst, val: setattr(self.bg_rect, 'pos', val),
-            size=lambda inst, val: setattr(self.bg_rect, 'size', val),
+            pos=lambda inst, val: draw_blur_wallpaper_theme(self.root_layout.canvas.before, inst.pos, inst.size),
+            size=lambda inst, val: draw_blur_wallpaper_theme(self.root_layout.canvas.before, inst.pos, inst.size),
         )
-        self.btn_back = RoundedBtn(text="<-", font_size='17sp', bg_color=(0.16, 0.16, 0.2, 1), radius=12,
-                                   size_hint=(0.12, 0.08), pos_hint={'x': 0.03, 'y': 0.90})
-        self.btn_back.bind(on_press=lambda x: setattr(self.manager, 'current', 'create_new'))
+        draw_blur_wallpaper_theme(self.root_layout.canvas.before, self.root_layout.pos, self.root_layout.size)
+
+        self.btn_back = make_round_btn(text="↩", font_size='18sp', bg_color=(0.18, 0.18, 0.24, 0.85))
+        self.btn_back.size_hint = (0.13, 0.065)
+        self.btn_back.pos_hint = {'x': 0.03, 'y': 0.90}
+        self.btn_back.bind(on_press=self.apply_and_return_studio)
         self.root_layout.add_widget(self.btn_back)
-        self.lbl_header = Label(text="Change Background (25+)", font_size='18sp', bold=True, pos_hint={'center_x': 0.44, 'y': 0.44})
+
+        self.lbl_header = Label(text="🖼 25+", font_size='18sp', bold=True, pos_hint={'center_x': 0.50, 'y': 0.44})
         self.root_layout.add_widget(self.lbl_header)
-        self.btn_import = RoundedBtn(text="+ Import BG", font_size='13sp', bold=True, bg_color=(1, 0.72, 0.05, 1),
-                                     color=(0.1, 0.1, 0.1, 1), radius=16, size_hint=(0.28, 0.075), pos_hint={'x': 0.69, 'y': 0.905})
-        self.btn_import.bind(on_press=self.import_custom_bg)
-        self.root_layout.add_widget(self.btn_import)
+
         self.scroll = ScrollView(size_hint=(0.94, 0.65), pos_hint={'x': 0.03, 'y': 0.21})
-        self.grid = GridLayout(cols=4, spacing=10, size_hint_y=None, padding=4)
+        self.grid = GridLayout(cols=3, spacing=8, size_hint_y=None, padding=4)
         self.grid.bind(minimum_height=self.grid.setter('height'))
+        self.scroll.bind(size=self._sync_nine_card_layout)
         self.scroll.add_widget(self.grid)
         self.root_layout.add_widget(self.scroll)
-        self.lbl_status = Label(text='background "Gaon Subah" selected', font_size='14sp', pos_hint={'center_x': 0.34, 'y': -0.37})
+
+        self.lbl_status = Label(text='🖼 Gaon Subah', font_size='14sp', pos_hint={'center_x': 0.30, 'y': -0.37})
         self.root_layout.add_widget(self.lbl_status)
-        self.btn_next = RoundedBtn(text="Next", font_size='17sp', bold=True, bg_color=(1, 0.55, 0, 1), radius=22,
-                                   size_hint=(0.26, 0.095), pos_hint={'x': 0.71, 'y': 0.09})
-        self.btn_next.bind(on_press=lambda x: setattr(self.manager, 'current', 'char_select'))
+
+        self.btn_next = make_round_btn(text="✓", font_size='20sp', bg_color=(1, 0.58, 0.05, 1))
+        self.btn_next.size_hint = (0.24, 0.075)
+        self.btn_next.pos_hint = {'x': 0.73, 'y': 0.09}
+        self.btn_next.bind(on_press=self.apply_and_return_studio)
         self.root_layout.add_widget(self.btn_next)
         self.add_widget(self.root_layout)
 
+    def apply_and_return_studio(self, *args):
+        studio = self.manager.get_screen('studio')
+        studio.change_stage_background(self.selected_bg_path)
+        self.manager.current = 'studio'
+
+    def _sync_nine_card_layout(self, *args):
+        self.grid.cols = 3
+        avail_h = float(self.scroll.height) - float(self.grid.padding[1] + self.grid.padding[3]) - 2.0 * float(self.grid.spacing[1])
+        if avail_h > 30:
+            new_h = max(48.0, avail_h / 3.0)
+            if abs(new_h - self.card_height) > 0.5:
+                self.card_height = new_h
+                for card in self.all_cards:
+                    card.height = self.card_height
+
     def on_enter(self):
         mode = getattr(App.get_running_app(), 'movie_mode', 'portrait')
+        apply_movie_orientation(mode)
         if mode == "landscape":
-            self.grid.cols = 4
-            self.card_height = 135
-            self.btn_back.size_hint = (0.08, 0.09)
-            self.btn_import.size_hint = (0.18, 0.085)
-            self.btn_import.pos_hint = {'x': 0.79, 'y': 0.89}
-            self.btn_next.size_hint = (0.18, 0.10)
-            self.btn_next.pos_hint = {'x': 0.79, 'y': 0.07}
+            self.btn_back.size_hint = (0.09, 0.10)
+            self.btn_next.size_hint = (0.16, 0.10)
+            self.btn_next.pos_hint = {'x': 0.81, 'y': 0.07}
         else:
-            self.grid.cols = 2
-            self.card_height = 175
-            self.btn_back.size_hint = (0.14, 0.06)
-            self.btn_import.size_hint = (0.30, 0.058)
-            self.btn_import.pos_hint = {'x': 0.67, 'y': 0.91}
-            self.btn_next.size_hint = (0.36, 0.068)
-            self.btn_next.pos_hint = {'x': 0.60, 'y': 0.09}
+            self.btn_back.size_hint = (0.13, 0.065)
+            self.btn_next.size_hint = (0.24, 0.072)
+            self.btn_next.pos_hint = {'x': 0.73, 'y': 0.09}
+        self._sync_nine_card_layout()
         self.populate_backgrounds()
+        Clock.schedule_once(self._sync_nine_card_layout, 0.05)
 
     def populate_backgrounds(self):
         self.grid.clear_widgets()
         self.cards.clear()
+        self.all_cards.clear()
+        self.grid.cols = 3
+
+        import_box = BoxLayout(orientation='vertical', padding=4, spacing=3, size_hint_y=None, height=self.card_height)
+        style_frosted_panel(import_box, fill_rgba=(0.16, 0.16, 0.22, 0.72), border_rgba=(1.0, 0.75, 0.2, 0.35), radius=18)
+        btn_import_card = make_round_btn(text="+\n🖼", font_size='16sp', bg_color=(1, 0.74, 0.12, 1), color=(0.1, 0.1, 0.1, 1))
+        btn_import_card.bind(on_press=self.import_custom_bg)
+        import_box.add_widget(btn_import_card)
+        self.grid.add_widget(import_box)
+        self.all_cards.append(import_box)
+
         bg_names = {
             "bg_01_village": "Gaon Subah", "bg_02_sunset": "Nadi Sham", "bg_03_jungle": "Jungle Jharna",
             "bg_04_desert": "Registan", "bg_05_space": "Antariksh", "bg_06_ocean": "Samundar",
@@ -342,28 +519,28 @@ class BgSelectScreen(Screen):
         for fpath in sorted(glob.glob("assets/bg_*.png") + glob.glob("assets/custom_bg_*.*")):
             base = os.path.splitext(os.path.basename(fpath))[0]
             label_title = bg_names.get(base, "My Custom BG")
-            card = BoxLayout(orientation='vertical', padding=4, spacing=4, size_hint_y=None, height=self.card_height)
+            card = BoxLayout(orientation='vertical', padding=4, spacing=3, size_hint_y=None, height=self.card_height)
             is_sel = (fpath == self.selected_bg_path)
-            with card.canvas.before:
-                Color(1, 0.55, 0, 1) if is_sel else Color(0.16, 0.16, 0.20, 1)
-                card.rect = RoundedRectangle(pos=card.pos, size=card.size, radius=[12])
-            card.bind(pos=lambda inst, val: setattr(inst.rect, 'pos', val),
-                      size=lambda inst, val: setattr(inst.rect, 'size', val))
+            style_frosted_panel(
+                card,
+                fill_rgba=(0.24, 0.17, 0.12, 0.80) if is_sel else (0.16, 0.16, 0.22, 0.68),
+                border_rgba=(1.0, 0.62, 0.12, 0.95) if is_sel else (1.0, 1.0, 1.0, 0.14),
+                radius=18,
+            )
             btn_img = Button(background_normal=fpath, background_down=fpath)
             btn_img.bind(on_press=lambda inst, p=fpath, t=label_title: self.select_bg(p, t))
             card.add_widget(btn_img)
-            card.add_widget(Label(text=label_title, size_hint_y=0.24, font_size='13sp', bold=True))
+            lbl = Label(text=label_title, size_hint_y=0.25, font_size='11sp', bold=True, shorten=True, shorten_from='right')
+            card.add_widget(lbl)
             self.grid.add_widget(card)
             self.cards[fpath] = card
+            self.all_cards.append(card)
 
     def select_bg(self, path, title):
         self.selected_bg_path = path
-        self.lbl_status.text = f'background "{title}" selected'
-        for p, card in self.cards.items():
-            card.canvas.before.clear()
-            with card.canvas.before:
-                Color(1, 0.55, 0, 1) if p == path else Color(0.16, 0.16, 0.20, 1)
-                card.rect = RoundedRectangle(pos=card.pos, size=card.size, radius=[12])
+        self.lbl_status.text = f'🖼 {title}'
+        self.populate_backgrounds()
+        self._sync_nine_card_layout()
 
     def import_custom_bg(self, *args):
         file_path = pick_file_safe(title="Apna Background Chunein", filetypes=[("Images", "*.png *.jpg *.jpeg *.webp")])
@@ -373,98 +550,121 @@ class BgSelectScreen(Screen):
             dest = f"assets/custom_bg_{int(time.time())}{ext}"
             shutil.copy(file_path, dest)
             self.selected_bg_path = dest
-            self.lbl_status.text = 'Custom background imported!'
+            self.lbl_status.text = '🖼 +1'
             self.populate_backgrounds()
+            self._sync_nine_card_layout()
 
 
 class CharSelectScreen(Screen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.selected_chars = ["c03_ramu", "c04_sethji"]
+        self.card_h = 120.0
+        self.all_cards = []
         self.char_cards = {}
         self.root = FloatLayout()
         attach_full_screen_root(self, self.root)
-        with self.root.canvas.before:
-            Color(0.08, 0.08, 0.09, 1)
-            self.bg_rect = Rectangle(size=self.root.size, pos=self.root.pos)
         self.root.bind(
-            pos=lambda inst, val: setattr(self.bg_rect, 'pos', val),
-            size=lambda inst, val: setattr(self.bg_rect, 'size', val),
+            pos=lambda inst, val: draw_blur_wallpaper_theme(self.root.canvas.before, inst.pos, inst.size),
+            size=lambda inst, val: draw_blur_wallpaper_theme(self.root.canvas.before, inst.pos, inst.size),
         )
-        self.btn_back = RoundedBtn(text="<-", font_size='17sp', bg_color=(0.16, 0.16, 0.2, 1), radius=12,
-                                   size_hint=(0.10, 0.08), pos_hint={'x': 0.03, 'y': 0.90})
-        self.btn_back.bind(on_press=lambda x: setattr(self.manager, 'current', 'bg_select'))
+        draw_blur_wallpaper_theme(self.root.canvas.before, self.root.pos, self.root.size)
+
+        self.btn_back = make_round_btn(text="↩", font_size='18sp', bg_color=(0.18, 0.18, 0.24, 0.85))
+        self.btn_back.size_hint = (0.12, 0.065)
+        self.btn_back.pos_hint = {'x': 0.03, 'y': 0.90}
+        self.btn_back.bind(on_press=self.apply_and_return_studio)
         self.root.add_widget(self.btn_back)
-        self.lbl_title = Label(text="Select Upto 10 Characters (38)", font_size='17sp', bold=True, pos_hint={'center_x': 0.46, 'y': 0.44})
+
+        self.lbl_title = Label(text="👤 38", font_size='18sp', bold=True, pos_hint={'center_x': 0.48, 'y': 0.44})
         self.root.add_widget(self.lbl_title)
-        self.btn_pro = RoundedBtn(text="38 Pro", font_size='13sp', bold=True, bg_color=(1, 0.58, 0.05, 1), radius=16,
-                                  size_hint=(0.18, 0.075), pos_hint={'x': 0.79, 'y': 0.90})
+
+        self.btn_pro = make_round_btn(text="★", font_size='16sp', bg_color=(1, 0.58, 0.05, 1))
+        self.btn_pro.size_hint = (0.16, 0.065)
+        self.btn_pro.pos_hint = {'x': 0.81, 'y': 0.90}
         self.root.add_widget(self.btn_pro)
+
         self.scroll = ScrollView(size_hint=(0.94, 0.65), pos_hint={'x': 0.03, 'y': 0.21})
-        self.grid = GridLayout(cols=6, spacing=10, size_hint_y=None, padding=4)
+        self.grid = GridLayout(cols=3, spacing=8, size_hint_y=None, padding=4)
         self.grid.bind(minimum_height=self.grid.setter('height'))
+        self.scroll.bind(size=self._sync_nine_card_layout)
         self.scroll.add_widget(self.grid)
         self.root.add_widget(self.scroll)
-        self.lbl_count = Label(text="2 characters selected", font_size='15sp', bold=True, pos_hint={'x': -0.25, 'y': -0.37})
+
+        self.lbl_count = Label(text="👤 2 / 10", font_size='15sp', bold=True, pos_hint={'x': -0.28, 'y': -0.37})
         self.root.add_widget(self.lbl_count)
-        self.btn_next = RoundedBtn(text="Next", font_size='17sp', bold=True, bg_color=(1, 0.55, 0, 1), radius=22,
-                                   size_hint=(0.24, 0.095), pos_hint={'x': 0.72, 'y': 0.09})
-        self.btn_next.bind(on_press=self.launch_studio)
+
+        self.btn_next = make_round_btn(text="✓", font_size='20sp', bg_color=(1, 0.55, 0, 1))
+        self.btn_next.size_hint = (0.24, 0.072)
+        self.btn_next.pos_hint = {'x': 0.73, 'y': 0.09}
+        self.btn_next.bind(on_press=self.apply_and_return_studio)
         self.root.add_widget(self.btn_next)
         self.add_widget(self.root)
 
+    def _sync_nine_card_layout(self, *args):
+        self.grid.cols = 3
+        avail_h = float(self.scroll.height) - float(self.grid.padding[1] + self.grid.padding[3]) - 2.0 * float(self.grid.spacing[1])
+        if avail_h > 30:
+            new_h = max(48.0, avail_h / 3.0)
+            if abs(new_h - self.card_h) > 0.5:
+                self.card_h = new_h
+                for card in self.all_cards:
+                    card.height = self.card_h
+
     def on_enter(self):
         mode = getattr(App.get_running_app(), 'movie_mode', 'portrait')
+        apply_movie_orientation(mode)
         if mode == "landscape":
-            self.grid.cols = 6
-            self.card_h = 195
-            self.btn_back.size_hint = (0.08, 0.09)
-            self.btn_pro.size_hint = (0.14, 0.08)
-            self.btn_pro.pos_hint = {'x': 0.83, 'y': 0.90}
-            self.lbl_count.pos_hint = {'x': -0.32, 'y': -0.37}
-            self.btn_next.size_hint = (0.18, 0.10)
-            self.btn_next.pos_hint = {'x': 0.79, 'y': 0.07}
+            self.btn_back.size_hint = (0.09, 0.10)
+            self.btn_pro.size_hint = (0.12, 0.09)
+            self.btn_pro.pos_hint = {'x': 0.85, 'y': 0.90}
+            self.lbl_count.pos_hint = {'x': -0.34, 'y': -0.37}
+            self.btn_next.size_hint = (0.16, 0.10)
+            self.btn_next.pos_hint = {'x': 0.81, 'y': 0.07}
         else:
-            self.grid.cols = 3
-            self.card_h = 185
-            self.btn_back.size_hint = (0.14, 0.06)
-            self.btn_pro.size_hint = (0.22, 0.058)
-            self.btn_pro.pos_hint = {'x': 0.75, 'y': 0.91}
-            self.lbl_count.pos_hint = {'x': -0.22, 'y': -0.37}
-            self.btn_next.size_hint = (0.34, 0.068)
-            self.btn_next.pos_hint = {'x': 0.62, 'y': 0.09}
+            self.btn_back.size_hint = (0.12, 0.065)
+            self.btn_pro.size_hint = (0.16, 0.065)
+            self.btn_pro.pos_hint = {'x': 0.81, 'y': 0.90}
+            self.lbl_count.pos_hint = {'x': -0.28, 'y': -0.37}
+            self.btn_next.size_hint = (0.24, 0.072)
+            self.btn_next.pos_hint = {'x': 0.73, 'y': 0.09}
+        self._sync_nine_card_layout()
         self.build_character_grid()
+        Clock.schedule_once(self._sync_nine_card_layout, 0.05)
 
     def build_character_grid(self):
         self.grid.clear_widgets()
         self.char_cards.clear()
-        create_box = BoxLayout(orientation='vertical', padding=6, spacing=6, size_hint_y=None, height=self.card_h)
-        with create_box.canvas.before:
-            Color(0.13, 0.13, 0.15, 1)
-            create_box.rect = RoundedRectangle(pos=create_box.pos, size=create_box.size, radius=[14])
-        create_box.bind(pos=lambda inst, val: setattr(inst.rect, 'pos', val),
-                        size=lambda inst, val: setattr(inst.rect, 'size', val))
-        btn_create = RoundedBtn(text="+\nCreate\nCharacter", font_size='14sp', bold=True, bg_color=(0.18, 0.18, 0.22, 1), radius=12)
+        self.all_cards.clear()
+        self.grid.cols = 3
+
+        create_box = BoxLayout(orientation='vertical', padding=4, spacing=3, size_hint_y=None, height=self.card_h)
+        style_frosted_panel(create_box, fill_rgba=(0.16, 0.16, 0.22, 0.72), border_rgba=(1.0, 1.0, 1.0, 0.16), radius=18)
+        btn_create = make_round_btn(text="+\n👤", font_size='16sp', bg_color=(0.24, 0.24, 0.34, 0.9))
         btn_create.bind(on_press=self.import_custom_character)
         create_box.add_widget(btn_create)
         self.grid.add_widget(create_box)
+        self.all_cards.append(create_box)
 
         for img_path in sorted(glob.glob("assets/c*_happy.png") + glob.glob("assets/custom_char_*_happy.png")):
             cid = os.path.basename(img_path).replace("_happy.png", "")
             cname = CHAR_DISPLAY_NAMES.get(cid, cid.replace("custom_char_", "My Char "))
-            card = BoxLayout(orientation='vertical', padding=5, spacing=4, size_hint_y=None, height=self.card_h)
+            card = BoxLayout(orientation='vertical', padding=4, spacing=3, size_hint_y=None, height=self.card_h)
             is_sel = (cid in self.selected_chars)
-            with card.canvas.before:
-                Color(1, 0.55, 0, 1) if is_sel else Color(0.14, 0.14, 0.16, 1)
-                card.rect = RoundedRectangle(pos=card.pos, size=card.size, radius=[14])
-            card.bind(pos=lambda inst, val: setattr(inst.rect, 'pos', val),
-                      size=lambda inst, val: setattr(inst.rect, 'size', val))
+            style_frosted_panel(
+                card,
+                fill_rgba=(0.24, 0.17, 0.12, 0.80) if is_sel else (0.16, 0.16, 0.22, 0.68),
+                border_rgba=(1.0, 0.62, 0.12, 0.95) if is_sel else (1.0, 1.0, 1.0, 0.14),
+                radius=18,
+            )
             btn_char = Button(background_normal=img_path, background_down=img_path)
             btn_char.bind(on_press=lambda inst, c=cid: self.toggle_char(c))
             card.add_widget(btn_char)
-            card.add_widget(Label(text=cname, size_hint_y=0.22, font_size='13sp', bold=True))
+            lbl = Label(text=cname, size_hint_y=0.25, font_size='11sp', bold=True, shorten=True, shorten_from='right')
+            card.add_widget(lbl)
             self.grid.add_widget(card)
             self.char_cards[cid] = card
+            self.all_cards.append(card)
 
     def toggle_char(self, cid):
         if cid in self.selected_chars:
@@ -474,14 +674,11 @@ class CharSelectScreen(Screen):
             if len(self.selected_chars) < 10:
                 self.selected_chars.append(cid)
             else:
-                self.lbl_count.text = "Max 10 characters allowed!"
+                self.lbl_count.text = "👤 10/10"
                 return
-        self.lbl_count.text = f"{len(self.selected_chars)} characters selected"
-        for k, card in self.char_cards.items():
-            card.canvas.before.clear()
-            with card.canvas.before:
-                Color(1, 0.55, 0, 1) if k in self.selected_chars else Color(0.14, 0.14, 0.16, 1)
-                card.rect = RoundedRectangle(pos=card.pos, size=card.size, radius=[14])
+        self.lbl_count.text = f"👤 {len(self.selected_chars)}/10"
+        self.build_character_grid()
+        self._sync_nine_card_layout()
 
     def import_custom_character(self, *args):
         file_path = pick_file_safe(title="Apna Cartoon PNG Chunein", filetypes=[("PNG Image", "*.png *.jpg *.jpeg")])
@@ -492,13 +689,13 @@ class CharSelectScreen(Screen):
                 shutil.copy(file_path, f"assets/{cid}_{suffix}.png")
             if len(self.selected_chars) < 10:
                 self.selected_chars.append(cid)
-            self.lbl_count.text = f"{len(self.selected_chars)} characters selected"
+            self.lbl_count.text = f"👤 {len(self.selected_chars)}/10"
             self.build_character_grid()
+            self._sync_nine_card_layout()
 
-    def launch_studio(self, *args):
-        bg_screen = self.manager.get_screen('bg_select')
+    def apply_and_return_studio(self, *args):
         studio = self.manager.get_screen('studio')
-        studio.setup_scene(bg_screen.selected_bg_path, self.selected_chars)
+        studio.update_stage_characters(self.selected_chars)
         self.manager.current = 'studio'
 
 
@@ -516,6 +713,7 @@ class StudioScreen(Screen):
         self.current_volume = 0.0
         self.music_on = True
         self.sample_rate = 44100
+        self.last_voice_path = ""
         self.current_bg_path = "assets/bg_01_village.png"
         self.current_bg_name = "Gaon Subah"
         self.active_vfx = "None (Clear)"
@@ -529,18 +727,17 @@ class StudioScreen(Screen):
 
         self.root = FloatLayout()
         attach_full_screen_root(self, self.root)
-        with self.root.canvas.before:
-            Color(0.06, 0.06, 0.07, 1)
-            self.bg_rect = Rectangle(size=self.root.size, pos=self.root.pos)
         self.root.bind(
-            pos=lambda inst, val: setattr(self.bg_rect, 'pos', val),
-            size=lambda inst, val: setattr(self.bg_rect, 'size', val),
+            pos=lambda inst, val: draw_blur_wallpaper_theme(self.root.canvas.before, inst.pos, inst.size),
+            size=lambda inst, val: draw_blur_wallpaper_theme(self.root.canvas.before, inst.pos, inst.size),
         )
+        draw_blur_wallpaper_theme(self.root.canvas.before, self.root.pos, self.root.size)
 
-        self.stage = FloatLayout(size_hint=(0.72, 0.62), pos_hint={'x': 0.14, 'y': 0.35})
+        self.stage = FloatLayout(size_hint=(0.72, 0.56), pos_hint={'x': 0.14, 'y': 0.36})
+        style_frosted_panel(self.stage, fill_rgba=(0.12, 0.12, 0.17, 0.42), border_rgba=(1.0, 1.0, 1.0, 0.22), radius=20)
         self.root.add_widget(self.stage)
 
-        self.vfx_layer = FloatLayout(size_hint=(0.72, 0.62), pos_hint={'x': 0.14, 'y': 0.35})
+        self.vfx_layer = FloatLayout(size_hint=(0.72, 0.56), pos_hint={'x': 0.14, 'y': 0.36})
         self.root.add_widget(self.vfx_layer)
         Clock.schedule_interval(self._animate_screen_vfx, 0.06)
 
@@ -548,38 +745,52 @@ class StudioScreen(Screen):
         self.border_masks.bind(pos=self._redraw_border_masks, size=self._redraw_border_masks)
         self.root.add_widget(self.border_masks)
 
-        self.lbl_edit_header = Label(text="Edit Character", font_size='18sp', bold=True,
+        self.lbl_edit_header = Label(text="✎", font_size='20sp', bold=True,
                                      pos_hint={'center_x': 0.5, 'y': 0.455}, opacity=0)
         self.root.add_widget(self.lbl_edit_header)
 
-        self.btn_export = RoundedBtn(text="Export", font_size='14sp', bold=True, bg_color=(1, 0.58, 0, 1), radius=18,
-                                     size_hint=(0.15, 0.068), pos_hint={'x': 0.83, 'y': 0.91})
+        self.btn_export = make_round_btn(text="⬆", font_size='18sp', bg_color=(1, 0.58, 0.05, 1))
+        self.btn_export.size_hint = (0.16, 0.058)
+        self.btn_export.pos_hint = {'x': 0.81, 'y': 0.928}
         self.btn_export.bind(on_press=self.open_export_details)
         self.root.add_widget(self.btn_export)
 
-        self.left_rail = BoxLayout(orientation='vertical', spacing=6, size_hint=(0.10, 0.61), pos_hint={'x': 0.02, 'y': 0.35})
-        btn_back = RoundedBtn(text="<-", font_size='16sp', bold=True, bg_color=(0.14, 0.14, 0.16, 1), radius=12)
-        btn_back.bind(on_press=lambda x: setattr(self.manager, 'current', 'char_select'))
-        btn_redo = RoundedBtn(text="Redo", font_size='11sp', bg_color=(0.14, 0.14, 0.16, 1), radius=12)
-        btn_redo.bind(on_press=self.redo_frame)
-        btn_undo = RoundedBtn(text="Undo", font_size='11sp', bg_color=(0.14, 0.14, 0.16, 1), radius=12)
+        self.top_quick_bar = BoxLayout(orientation='horizontal', spacing=6, size_hint=(0.76, 0.058), pos_hint={'x': 0.02, 'y': 0.928})
+        btn_back = make_round_btn(text="↩", font_size='16sp', bg_color=(0.18, 0.18, 0.25, 0.85))
+        btn_back.bind(on_press=self.go_back_to_home)
+        btn_bg_open = make_round_btn(text="🖼", font_size='16sp', bg_color=(0.20, 0.50, 0.85, 0.92))
+        btn_bg_open.bind(on_press=lambda x: self.go_screen('bg_select'))
+        btn_char_open = make_round_btn(text="👤", font_size='16sp', bg_color=(0.90, 0.46, 0.14, 0.92))
+        btn_char_open.bind(on_press=lambda x: self.go_screen('char_select'))
+        self.btn_ratio_toggle = make_round_btn(text="⇄ 9:16", font_size='11sp', bg_color=(0.25, 0.68, 0.48, 0.92))
+        self.btn_ratio_toggle.bind(on_press=self.toggle_aspect_ratio)
+        for w in [btn_back, btn_bg_open, btn_char_open, self.btn_ratio_toggle]:
+            self.top_quick_bar.add_widget(w)
+        self.root.add_widget(self.top_quick_bar)
+
+        self.left_rail = BoxLayout(orientation='vertical', spacing=8, padding=5, size_hint=(0.115, 0.56), pos_hint={'x': 0.015, 'y': 0.36})
+        style_frosted_panel(self.left_rail, fill_rgba=(0.14, 0.14, 0.20, 0.52), border_rgba=(1.0, 1.0, 1.0, 0.14), radius=24)
+        btn_undo = make_round_btn(text="↺", font_size='18sp', bg_color=(0.20, 0.20, 0.28, 0.88))
         btn_undo.bind(on_press=self.undo_frame)
-        self.btn_layers = RoundedBtn(text="Layers", font_size='11sp', bold=True, bg_color=(0.14, 0.14, 0.16, 1), radius=12)
+        self.btn_layers = make_round_btn(text="❖", font_size='18sp', bg_color=(0.20, 0.20, 0.28, 0.88))
         self.btn_layers.bind(on_press=self.toggle_bottom_layers_panel)
-        btn_add_item = RoundedBtn(text="+\nAdd Item", font_size='10sp', bold=True, bg_color=(0.14, 0.14, 0.16, 1), radius=12)
+        btn_add_item = make_round_btn(text="+", font_size='22sp', bg_color=(0.24, 0.24, 0.34, 0.90))
         btn_add_item.bind(on_press=self.toggle_add_item_popup)
-        for w in [btn_back, btn_redo, btn_undo, self.btn_layers, btn_add_item]:
+        for w in [btn_undo, self.btn_layers, btn_add_item]:
             self.left_rail.add_widget(w)
         self.root.add_widget(self.left_rail)
 
-        self.right_rail = BoxLayout(orientation='vertical', spacing=6, size_hint=(0.11, 0.52), pos_hint={'x': 0.87, 'y': 0.35})
-        self.btn_voice = RoundedBtn(text="Voice:\nLadka", font_size='10sp', bold=True, bg_color=(0.2, 0.5, 0.85, 1), radius=12)
+        self.right_rail = BoxLayout(orientation='vertical', spacing=8, padding=5, size_hint=(0.115, 0.52), pos_hint={'x': 0.87, 'y': 0.36})
+        style_frosted_panel(self.right_rail, fill_rgba=(0.14, 0.14, 0.20, 0.52), border_rgba=(1.0, 1.0, 1.0, 0.14), radius=24)
+        self.btn_voice = make_round_btn(text="🔊\nLadka", font_size='10sp', bg_color=(0.22, 0.52, 0.88, 0.92))
         self.btn_voice.bind(on_press=self.cycle_voice_profile)
-        self.btn_play = RoundedBtn(text="Play", font_size='12sp', bold=True, bg_color=(0.16, 0.16, 0.19, 1), radius=12)
+        self.btn_mic = make_round_btn(text="🎙", font_size='18sp', bg_color=(0.88, 0.28, 0.28, 0.92))
+        self.btn_mic.bind(on_press=self._on_mic_btn_down, on_release=self._on_mic_btn_up)
+        self.btn_play = make_round_btn(text="▶", font_size='18sp', bg_color=(0.22, 0.22, 0.30, 0.90))
         self.btn_play.bind(on_press=self.start_preview)
-        btn_add_f = RoundedBtn(text="+Frame", font_size='11sp', bold=True, bg_color=(0.18, 0.65, 0.35, 1), radius=12)
+        btn_add_f = make_round_btn(text="+F", font_size='14sp', bg_color=(0.20, 0.68, 0.38, 0.92))
         btn_add_f.bind(on_press=self.capture_frame)
-        for w in [self.btn_voice, self.btn_play, btn_add_f]:
+        for w in [self.btn_voice, self.btn_mic, self.btn_play, btn_add_f]:
             self.right_rail.add_widget(w)
         self.root.add_widget(self.right_rail)
 
@@ -587,18 +798,16 @@ class StudioScreen(Screen):
         self.root.add_widget(self.zoom_line)
 
         self.dialogue_box = BoxLayout(orientation='horizontal', spacing=4, size_hint=(0.68, 0.065), pos_hint={'x': 0.16, 'y': -2})
-        self.dialogue_input = TextInput(hint_text="Dialogue likhein...", multiline=False, font_size='12sp')
-        btn_ok_txt = RoundedBtn(text="Set", font_size='12sp', bold=True, bg_color=(0.2, 0.65, 0.35, 1), size_hint_x=0.25)
+        self.dialogue_input = TextInput(hint_text="💬...", multiline=False, font_size='12sp')
+        btn_ok_txt = make_round_btn(text="✓", font_size='16sp', bg_color=(0.2, 0.65, 0.35, 1))
+        btn_ok_txt.size_hint_x = 0.25
         btn_ok_txt.bind(on_press=self.apply_dialogue)
         self.dialogue_box.add_widget(self.dialogue_input)
         self.dialogue_box.add_widget(btn_ok_txt)
         self.root.add_widget(self.dialogue_box)
 
         self.timeline_panel = FloatLayout(size_hint=(1, 0.33), pos_hint={'x': 0, 'y': 0})
-        with self.timeline_panel.canvas.before:
-            Color(0.04, 0.04, 0.05, 1)
-            self.tl_bg = Rectangle(pos=self.timeline_panel.pos, size=self.timeline_panel.size)
-        self.timeline_panel.bind(pos=self._update_tl_bg, size=self._update_tl_bg)
+        style_frosted_panel(self.timeline_panel, fill_rgba=(0.11, 0.11, 0.16, 0.72), border_rgba=(1.0, 1.0, 1.0, 0.14), radius=24)
 
         self.frame_scroll = ScrollView(size_hint=(0.94, 0.54), pos_hint={'x': 0.03, 'y': 0.43})
         self.frame_strip = BoxLayout(orientation='horizontal', spacing=8, size_hint_x=None, padding=4)
@@ -606,29 +815,44 @@ class StudioScreen(Screen):
         self.frame_scroll.add_widget(self.frame_strip)
         self.timeline_panel.add_widget(self.frame_scroll)
 
-        self.js_bar = BoxLayout(orientation='horizontal', spacing=20, size_hint=(0.62, 0.34), pos_hint={'center_x': 0.5, 'y': 0.05})
-        self.btn_join = RoundedBtn(text="->|<-\nJoin", font_size='12sp', bold=True, bg_color=(0.14, 0.14, 0.17, 1),
-                                   border_col=(1, 0.58, 0, 1), radius=12)
+        self.js_bar = BoxLayout(orientation='horizontal', spacing=14, size_hint=(0.82, 0.32), pos_hint={'center_x': 0.5, 'y': 0.06})
+        self.btn_join = make_round_btn(text="⇄", font_size='18sp', bg_color=(0.18, 0.18, 0.25, 0.88), border_col=(1, 0.58, 0, 1))
         self.btn_join.bind(on_press=self.arm_join_mode)
-        self.btn_split = RoundedBtn(text="✂\nSplit", font_size='12sp', bold=True, bg_color=(0.14, 0.14, 0.17, 1),
-                                    border_col=(0.25, 0.65, 1, 1), radius=12)
+        self.btn_split = make_round_btn(text="✂", font_size='18sp', bg_color=(0.18, 0.18, 0.25, 0.88), border_col=(0.25, 0.65, 1, 1))
         self.btn_split.bind(on_press=self.arm_split_mode)
+        self.btn_between_fx = make_round_btn(text="✦", font_size='18sp', bg_color=(0.22, 0.18, 0.34, 0.90), border_col=(0.75, 0.35, 1.0, 1))
+        self.btn_between_fx.bind(on_press=self.toggle_between_fx_popup)
         self.js_bar.add_widget(self.btn_join)
         self.js_bar.add_widget(self.btn_split)
+        self.js_bar.add_widget(self.btn_between_fx)
         self.timeline_panel.add_widget(self.js_bar)
         self.root.add_widget(self.timeline_panel)
 
+        self.between_fx_popup = FloatLayout(size_hint=(0.84, 0.42), pos_hint={'center_x': 0.5, 'y': -2})
+        style_frosted_panel(self.between_fx_popup, fill_rgba=(0.13, 0.13, 0.19, 0.90), border_rgba=(0.8, 0.45, 1.0, 0.45), radius=22)
+        self.between_fx_popup.add_widget(Label(text="✦ + ✦", font_size='16sp', bold=True,
+                                               color=(0.88, 0.62, 1, 1), pos_hint={'center_x': 0.25, 'y': 0.41}))
+        btn_bfx_close = make_round_btn(text="✕", font_size='14sp', bg_color=(0.85, 0.25, 0.25, 1))
+        btn_bfx_close.size_hint = (0.14, 0.16)
+        btn_bfx_close.pos_hint = {'x': 0.83, 'y': 0.80}
+        btn_bfx_close.bind(on_press=self.hide_between_fx_popup)
+        self.between_fx_popup.add_widget(btn_bfx_close)
+        bfx_grid = GridLayout(cols=3, spacing=8, padding=10, size_hint=(1, 0.76), pos_hint={'x': 0, 'y': 0.03})
+        for fx_name in FRAME_BETWEEN_EFFECTS:
+            fb = make_round_btn(text=fx_name, font_size='11sp', bg_color=(0.24, 0.22, 0.34, 0.88))
+            fb.bind(on_press=lambda inst, fn=fx_name: self.apply_between_frame_fx(fn))
+            bfx_grid.add_widget(fb)
+        self.between_fx_popup.add_widget(bfx_grid)
+        self.root.add_widget(self.between_fx_popup)
+
         self.bottom_layers_panel = FloatLayout(size_hint=(1, 0.33), pos_hint={'x': 0, 'y': -2})
-        with self.bottom_layers_panel.canvas.before:
-            Color(0.06, 0.06, 0.08, 1)
-            self.blp_bg = Rectangle(pos=self.bottom_layers_panel.pos, size=self.bottom_layers_panel.size)
-        self.bottom_layers_panel.bind(pos=self._update_blp_bg, size=self._update_blp_bg)
+        style_frosted_panel(self.bottom_layers_panel, fill_rgba=(0.11, 0.11, 0.16, 0.86), border_rgba=(1.0, 1.0, 1.0, 0.14), radius=24)
 
         layers_top_bar = BoxLayout(orientation='horizontal', padding=[12, 4], size_hint=(1, 0.24), pos_hint={'x': 0, 'y': 0.74})
-        layers_top_bar.add_widget(Label(text="Scene Layers (All Items)", font_size='14sp', bold=True,
-                                        color=(1, 0.65, 0.1, 1), halign='left', size_hint_x=0.75))
-        btn_close_layers = RoundedBtn(text="Done", font_size='11sp', bold=True, bg_color=(1, 0.58, 0, 1),
-                                      radius=10, size_hint_x=0.25)
+        layers_top_bar.add_widget(Label(text="❖", font_size='16sp', bold=True,
+                                        color=(1, 0.65, 0.1, 1), halign='left', size_hint_x=0.72))
+        btn_close_layers = make_round_btn(text="✓", font_size='15sp', bg_color=(1, 0.58, 0, 1))
+        btn_close_layers.size_hint_x = 0.28
         btn_close_layers.bind(on_press=self.hide_bottom_layers_panel)
         layers_top_bar.add_widget(btn_close_layers)
         self.bottom_layers_panel.add_widget(layers_top_bar)
@@ -641,79 +865,74 @@ class StudioScreen(Screen):
         self.root.add_widget(self.bottom_layers_panel)
 
         self.edit_panel = FloatLayout(size_hint=(1, 0.28), pos_hint={'x': 0, 'y': -2})
-        with self.edit_panel.canvas.before:
-            Color(0.07, 0.07, 0.08, 1)
-            self.ep_bg = Rectangle(pos=self.edit_panel.pos, size=self.edit_panel.size)
-        self.edit_panel.bind(pos=self._update_ep_bg, size=self._update_ep_bg)
+        style_frosted_panel(self.edit_panel, fill_rgba=(0.12, 0.12, 0.17, 0.86), border_rgba=(1.0, 1.0, 1.0, 0.14), radius=24)
 
-        edit_tools = BoxLayout(orientation='horizontal', spacing=5, size_hint=(0.71, 0.56), pos_hint={'x': 0.02, 'y': 0.22})
-        btn_del = RoundedBtn(text="Delete", font_size='10sp', bg_color=(0.15, 0.15, 0.18, 1), radius=12)
+        edit_tools = BoxLayout(orientation='horizontal', spacing=6, size_hint=(0.72, 0.56), pos_hint={'x': 0.02, 'y': 0.22})
+        btn_del = make_round_btn(text="🗑", font_size='16sp', bg_color=(0.24, 0.16, 0.18, 0.90))
         btn_del.bind(on_press=self.delete_selected_actor)
-        btn_act = RoundedBtn(text="Actions\n(25)", font_size='10sp', bold=True, bg_color=(0.25, 0.45, 0.85, 1), radius=12)
+        btn_act = make_round_btn(text="⚡", font_size='16sp', bg_color=(0.25, 0.45, 0.85, 0.92))
         btn_act.bind(on_press=lambda x: self.open_library_browser("actions"))
-        btn_scl = RoundedBtn(text="Scale", font_size='10sp', bg_color=(0.15, 0.15, 0.18, 1), radius=12)
+        btn_scl = make_round_btn(text="⤢", font_size='16sp', bg_color=(0.18, 0.18, 0.25, 0.88))
         btn_scl.bind(on_press=self.toggle_zoom_line)
-        btn_exp = RoundedBtn(text="Mood\n(20)", font_size='10sp', bold=True, bg_color=(0.55, 0.3, 0.75, 1), radius=12)
+        btn_exp = make_round_btn(text="☺", font_size='16sp', bg_color=(0.55, 0.3, 0.75, 0.92))
         btn_exp.bind(on_press=lambda x: self.open_library_browser("expressions"))
-        btn_rot = RoundedBtn(text="Rotate", font_size='11sp', bold=True, bg_color=(0.15, 0.15, 0.18, 1), radius=12)
+        btn_rot = make_round_btn(text="⟳", font_size='16sp', bg_color=(0.18, 0.18, 0.25, 0.88))
         btn_rot.bind(on_press=self.rotate_selected_actor)
         for b in [btn_del, btn_act, btn_scl, btn_exp, btn_rot]:
             edit_tools.add_widget(b)
         self.edit_panel.add_widget(edit_tools)
 
-        btn_done = RoundedBtn(text="Done", font_size='15sp', bold=True, bg_color=(1, 0.58, 0, 1), radius=20,
-                              size_hint=(0.22, 0.54), pos_hint={'x': 0.75, 'y': 0.24})
+        btn_done = make_round_btn(text="✓", font_size='20sp', bg_color=(1, 0.58, 0, 1))
+        btn_done.size_hint = (0.20, 0.54)
+        btn_done.pos_hint = {'x': 0.77, 'y': 0.24}
         btn_done.bind(on_press=self.exit_edit_mode)
         self.edit_panel.add_widget(btn_done)
         self.root.add_widget(self.edit_panel)
 
         self.add_item_popup = FloatLayout(size_hint=(0.78, 0.66), pos_hint={'center_x': 0.5, 'y': -2})
-        with self.add_item_popup.canvas.before:
-            Color(0.11, 0.11, 0.13, 0.98)
-            self.ap_rect = RoundedRectangle(pos=self.add_item_popup.pos, size=self.add_item_popup.size, radius=[20])
-        self.add_item_popup.bind(pos=self._update_ap_rect, size=self._update_ap_rect)
+        style_frosted_panel(self.add_item_popup, fill_rgba=(0.14, 0.14, 0.20, 0.90), border_rgba=(1.0, 1.0, 1.0, 0.18), radius=24)
 
-        pop_grid = GridLayout(cols=3, spacing=10, padding=14, size_hint=(1, 0.85), pos_hint={'x': 0, 'y': 0.13})
+        pop_grid = GridLayout(cols=3, spacing=10, padding=14, size_hint=(1, 0.84), pos_hint={'x': 0, 'y': 0.14})
         menu_items = [
-            ("Add Character", lambda x: self.go_screen('char_select')),
-            ("Background", lambda x: self.go_screen('bg_select')),
-            ("Live Vehicles (15)", lambda x: self.open_library_browser("vehicles")),
-            ("Image/GIF (+Add)", self.menu_import_image),
-            ("Memes & Music (35)", lambda x: self.open_library_browser("memes")),
-            ("Add Text", self.menu_add_text),
-            ("Live Actions (25)", lambda x: self.open_library_browser("actions")),
-            ("Visual Effects (15)", lambda x: self.open_library_browser("vfx")),
-            ("Stickers (30)", lambda x: self.open_library_browser("stickers")),
-            ("Apply All Action", lambda x: self.open_library_browser("actions_all")),
+            ("👤+", lambda x: self.go_screen('char_select')),
+            ("🖼+", lambda x: self.go_screen('bg_select')),
+            ("🚗 15", lambda x: self.open_library_browser("vehicles")),
+            ("📷+", self.menu_import_image),
+            ("🎵 35", lambda x: self.open_library_browser("memes")),
+            ("💬+", self.menu_add_text),
+            ("⚡ 25", lambda x: self.open_library_browser("actions")),
+            ("✦ 15", lambda x: self.open_library_browser("vfx")),
+            ("★ 30", lambda x: self.open_library_browser("stickers")),
+            ("⚡All", lambda x: self.open_library_browser("actions_all")),
         ]
         for mtitle, mfunc in menu_items:
-            mb = RoundedBtn(text=mtitle, font_size='11sp', bold=True, bg_color=(0.17, 0.17, 0.20, 1), radius=12)
+            mb = make_round_btn(text=mtitle, font_size='12sp', bg_color=(0.20, 0.20, 0.28, 0.88))
             mb.bind(on_press=mfunc)
             pop_grid.add_widget(mb)
 
-        btn_close_pop = RoundedBtn(text="Close Menu", font_size='12sp', bold=True, bg_color=(1, 0.55, 0, 1), radius=14,
-                                   size_hint=(0.36, 0.10), pos_hint={'center_x': 0.5, 'y': 0.02})
+        btn_close_pop = make_round_btn(text="✕", font_size='16sp', bg_color=(1, 0.55, 0, 1))
+        btn_close_pop.size_hint = (0.26, 0.10)
+        btn_close_pop.pos_hint = {'center_x': 0.5, 'y': 0.02}
         btn_close_pop.bind(on_press=self.toggle_add_item_popup)
         self.add_item_popup.add_widget(pop_grid)
         self.add_item_popup.add_widget(btn_close_pop)
         self.root.add_widget(self.add_item_popup)
 
         self.lib_popup = FloatLayout(size_hint=(0.82, 0.72), pos_hint={'center_x': 0.5, 'y': -2})
-        with self.lib_popup.canvas.before:
-            Color(0.09, 0.09, 0.11, 0.99)
-            self.lp_rect = RoundedRectangle(pos=self.lib_popup.pos, size=self.lib_popup.size, radius=[18])
-        self.lib_popup.bind(pos=self._update_lp_rect, size=self._update_lp_rect)
+        style_frosted_panel(self.lib_popup, fill_rgba=(0.13, 0.13, 0.19, 0.92), border_rgba=(1.0, 1.0, 1.0, 0.18), radius=24)
 
-        self.lib_title = Label(text="Library", font_size='16sp', bold=True, pos_hint={'center_x': 0.35, 'y': 0.44})
+        self.lib_title = Label(text="❖", font_size='18sp', bold=True, pos_hint={'center_x': 0.25, 'y': 0.44})
         self.lib_popup.add_widget(self.lib_title)
 
-        self.btn_lib_import = RoundedBtn(text="+ Import Own", font_size='11sp', bold=True, bg_color=(0.2, 0.65, 0.35, 1),
-                                         radius=12, size_hint=(0.26, 0.08), pos_hint={'x': 0.54, 'y': 0.90})
+        self.btn_lib_import = make_round_btn(text="+📁", font_size='13sp', bg_color=(0.2, 0.65, 0.35, 1))
+        self.btn_lib_import.size_hint = (0.20, 0.08)
+        self.btn_lib_import.pos_hint = {'x': 0.60, 'y': 0.90}
         self.btn_lib_import.bind(on_press=self.import_into_current_library)
         self.lib_popup.add_widget(self.btn_lib_import)
 
-        btn_lib_close = RoundedBtn(text="X", font_size='13sp', bold=True, bg_color=(0.85, 0.25, 0.25, 1),
-                                   radius=12, size_hint=(0.12, 0.08), pos_hint={'x': 0.84, 'y': 0.90})
+        btn_lib_close = make_round_btn(text="✕", font_size='14sp', bg_color=(0.85, 0.25, 0.25, 1))
+        btn_lib_close.size_hint = (0.14, 0.08)
+        btn_lib_close.pos_hint = {'x': 0.83, 'y': 0.90}
         btn_lib_close.bind(on_press=self.close_library_browser)
         self.lib_popup.add_widget(btn_lib_close)
 
@@ -728,16 +947,150 @@ class StudioScreen(Screen):
         self.add_widget(self.root)
         Clock.schedule_once(self._redraw_border_masks, 0.05)
 
+    def go_back_to_home(self, *args):
+        App.get_running_app().movie_mode = "portrait"
+        apply_movie_orientation("portrait")
+        self.manager.current = 'home'
+
+    def toggle_aspect_ratio(self, *args):
+        app = App.get_running_app()
+        curr_mode = getattr(app, 'movie_mode', 'portrait')
+        new_mode = "landscape" if curr_mode == "portrait" else "portrait"
+        app.movie_mode = new_mode
+        apply_movie_orientation(new_mode)
+        self._apply_studio_layout_for_mode(new_mode)
+        Clock.schedule_once(self._redraw_border_masks, 0.1)
+
+    def _apply_studio_layout_for_mode(self, mode):
+        if mode == "landscape":
+            self.btn_ratio_toggle.text = "⇄ 16:9"
+            self.btn_ratio_toggle.set_bg((0.18, 0.55, 0.95, 1))
+            self.top_quick_bar.size_hint = (0.68, 0.085)
+            self.top_quick_bar.pos_hint = {'x': 0.02, 'y': 0.90}
+            self.stage.size_hint = (0.68, 0.54)
+            self.stage.pos_hint = {'x': 0.15, 'y': 0.35}
+            self.vfx_layer.size_hint = (0.68, 0.54)
+            self.vfx_layer.pos_hint = {'x': 0.15, 'y': 0.35}
+            self.left_rail.size_hint = (0.10, 0.53)
+            self.left_rail.pos_hint = {'x': 0.02, 'y': 0.35}
+            self.right_rail.size_hint = (0.10, 0.53)
+            self.right_rail.pos_hint = {'x': 0.87, 'y': 0.35}
+            self.btn_export.size_hint = (0.13, 0.085)
+            self.btn_export.pos_hint = {'x': 0.85, 'y': 0.90}
+        else:
+            self.btn_ratio_toggle.text = "⇄ 9:16"
+            self.btn_ratio_toggle.set_bg((0.25, 0.68, 0.48, 0.92))
+            self.top_quick_bar.size_hint = (0.76, 0.058)
+            self.top_quick_bar.pos_hint = {'x': 0.02, 'y': 0.928}
+            self.stage.size_hint = (0.72, 0.56)
+            self.stage.pos_hint = {'x': 0.14, 'y': 0.36}
+            self.vfx_layer.size_hint = (0.72, 0.56)
+            self.vfx_layer.pos_hint = {'x': 0.14, 'y': 0.36}
+            self.left_rail.size_hint = (0.115, 0.56)
+            self.left_rail.pos_hint = {'x': 0.015, 'y': 0.36}
+            self.right_rail.size_hint = (0.115, 0.52)
+            self.right_rail.pos_hint = {'x': 0.87, 'y': 0.36}
+            self.btn_export.size_hint = (0.16, 0.058)
+            self.btn_export.pos_hint = {'x': 0.81, 'y': 0.928}
+
+        for a in self.actors:
+            a._clamp_to_parent()
+            a.layout_parts()
+
+    def change_stage_background(self, bg_file):
+        self.current_bg_path = bg_file
+        self.current_bg_name = os.path.splitext(os.path.basename(bg_file))[0].replace("bg_", "").split("_", 1)[-1]
+        if hasattr(self, 'stage_bg_img') and self.stage_bg_img:
+            self.stage_bg_img.source = bg_file
+            self.stage_bg_img.reload()
+
+    def update_stage_characters(self, char_list):
+        self._hide_zoom_line()
+        for a in self.actors:
+            self.stage.remove_widget(a)
+        self.actors.clear()
+
+        mode = getattr(App.get_running_app(), 'movie_mode', 'portrait')
+        if mode == "landscape":
+            rel_positions = [(0.15, 0.06), (0.35, 0.06), (0.55, 0.06), (0.72, 0.06), (0.25, 0.04),
+                             (0.45, 0.04), (0.65, 0.04), (0.10, 0.02), (0.80, 0.02), (0.50, 0.02)]
+        else:
+            rel_positions = [(0.12, 0.06), (0.52, 0.06), (0.32, 0.04), (0.65, 0.04), (0.08, 0.02),
+                             (0.45, 0.02), (0.70, 0.02), (0.22, 0.01), (0.58, 0.01), (0.38, 0.01)]
+
+        for i, cid in enumerate(char_list):
+            actor = BoneRiggedActor(char_id=cid)
+            rx, ry = rel_positions[i % len(rel_positions)]
+            actor.pos_hint = {'x': rx, 'y': ry}
+            actor.studio = self
+            self.stage.add_widget(actor)
+            self.actors.append(actor)
+
+        Clock.schedule_once(self._unlock_actor_positions, 0.1)
+        if self.actors:
+            self.select_actor(self.actors[0], enter_edit=False)
+
+    def _on_mic_btn_down(self, *args):
+        target = self.active_actor or (self.actors[0] if self.actors else None)
+        if target:
+            self.btn_mic.text = "●"
+            self.btn_mic.set_bg((1.0, 0.15, 0.15, 1))
+            self.start_hold_mic(target)
+
+    def _on_mic_btn_up(self, *args):
+        target = self.active_actor or (self.actors[0] if self.actors else None)
+        self.btn_mic.text = "🎙"
+        self.btn_mic.set_bg((0.88, 0.28, 0.28, 0.92))
+        if target:
+            self.stop_hold_mic(target)
+
+    def hide_between_fx_popup(self, *args):
+        self.between_fx_popup.pos_hint = {'center_x': 0.5, 'y': -2}
+
+    def toggle_between_fx_popup(self, *args):
+        if self.between_fx_popup.pos_hint['y'] > 0:
+            self.hide_between_fx_popup()
+        else:
+            self._hide_all_popups()
+            self.between_fx_popup.pos_hint = {'center_x': 0.5, 'y': 0.35}
+
+    def apply_between_frame_fx(self, fx_name):
+        self.hide_between_fx_popup()
+        if not self.frames:
+            return
+        idx = self.selected_frame_idx if 0 <= self.selected_frame_idx < len(self.frames) else len(self.frames) - 1
+        self.frames[idx]["between_fx"] = fx_name
+        next_idx = idx + 1 if idx + 1 < len(self.frames) else idx
+        self.select_timeline_frame(next_idx)
+        self._preview_between_fx(fx_name)
+
+    def _preview_between_fx(self, fx_name):
+        if fx_name == "Flash Cut":
+            self.set_screen_vfx("Lightning Flash")
+        elif fx_name == "Zoom In":
+            for a in self.actors:
+                a.scale_val = min(1.8, a.scale_val + 0.15)
+                a._clamp_to_parent()
+                a.layout_parts()
+        elif fx_name == "Shake Hit":
+            self.set_screen_vfx("Camera Shake")
+        elif fx_name == "Fade Cross":
+            self.set_screen_vfx("Soft Glow")
+        elif fx_name == "Slide Left":
+            self.set_screen_vfx("Speed Lines")
+        else:
+            self.set_screen_vfx("None (Clear)")
+
     def _sync_js_buttons_visual(self):
         if self.timeline_mode == "join_armed":
             self.btn_join.set_bg((1, 0.58, 0, 1))
-            self.btn_split.set_bg((0.14, 0.14, 0.17, 1))
+            self.btn_split.set_bg((0.18, 0.18, 0.25, 0.88))
         elif self.timeline_mode == "split":
             self.btn_split.set_bg((0.20, 0.55, 0.95, 1))
-            self.btn_join.set_bg((0.14, 0.14, 0.17, 1))
+            self.btn_join.set_bg((0.18, 0.18, 0.25, 0.88))
         else:
-            self.btn_join.set_bg((0.14, 0.14, 0.17, 1))
-            self.btn_split.set_bg((0.14, 0.14, 0.17, 1))
+            self.btn_join.set_bg((0.18, 0.18, 0.25, 0.88))
+            self.btn_split.set_bg((0.18, 0.18, 0.25, 0.88))
 
     def arm_join_mode(self, *args):
         self.timeline_mode = "normal" if self.timeline_mode == "join_armed" else "join_armed"
@@ -764,6 +1117,7 @@ class StudioScreen(Screen):
                 "char_id": f1["char_id"],
                 "char_name": f"{f1['char_name'].split()[0]}+{f2['char_name'].split()[0]}",
                 "tag": "joined",
+                "between_fx": f2.get("between_fx", "None"),
                 "length_w": merged_w,
                 "poses": f2.get("poses", f1.get("poses", {})),
             }]
@@ -785,6 +1139,7 @@ class StudioScreen(Screen):
                     "char_id": curr["char_id"],
                     "char_name": curr["char_name"],
                     "tag": "split",
+                    "between_fx": "None",
                     "length_w": half_w,
                     "poses": curr.get("poses", {}),
                 })
@@ -827,7 +1182,7 @@ class StudioScreen(Screen):
         sw, sh = self.stage.width, self.stage.height
         rw, rh = self.root.width, self.root.height
         with self.border_masks.canvas:
-            Color(0.06, 0.06, 0.07, 1)
+            Color(0.08, 0.08, 0.11, 0.88)
             if sx > 0:
                 Rectangle(pos=(0, 0), size=(sx, rh))
             if sx + sw < rw:
@@ -837,21 +1192,6 @@ class StudioScreen(Screen):
             if sy + sh < rh:
                 Rectangle(pos=(0, sy + sh), size=(rw, rh - (sy + sh)))
 
-    def _update_tl_bg(self, inst, val):
-        self.tl_bg.pos, self.tl_bg.size = inst.pos, inst.size
-
-    def _update_blp_bg(self, inst, val):
-        self.blp_bg.pos, self.blp_bg.size = inst.pos, inst.size
-
-    def _update_ep_bg(self, inst, val):
-        self.ep_bg.pos, self.ep_bg.size = inst.pos, inst.size
-
-    def _update_ap_rect(self, inst, val):
-        self.ap_rect.pos, self.ap_rect.size = inst.pos, inst.size
-
-    def _update_lp_rect(self, inst, val):
-        self.lp_rect.pos, self.lp_rect.size = inst.pos, inst.size
-
     def _hide_all_bottom_panels(self):
         self.timeline_panel.pos_hint = {'x': 0, 'y': -2}
         self.bottom_layers_panel.pos_hint = {'x': 0, 'y': -2}
@@ -860,6 +1200,7 @@ class StudioScreen(Screen):
     def _hide_all_popups(self):
         self.add_item_popup.pos_hint = {'center_x': 0.5, 'y': -2}
         self.lib_popup.pos_hint = {'center_x': 0.5, 'y': -2}
+        self.between_fx_popup.pos_hint = {'center_x': 0.5, 'y': -2}
 
     def toggle_bottom_layers_panel(self, *args):
         self._hide_zoom_line()
@@ -875,7 +1216,7 @@ class StudioScreen(Screen):
 
     def hide_bottom_layers_panel(self, *args):
         self.bottom_layers_panel.pos_hint = {'x': 0, 'y': -2}
-        self.btn_layers.set_bg((0.14, 0.14, 0.16, 1))
+        self.btn_layers.set_bg((0.20, 0.20, 0.28, 0.88))
         self.timeline_panel.pos_hint = {'x': 0, 'y': 0}
         self.js_bar.opacity = 1
         self.js_bar.disabled = False
@@ -883,47 +1224,40 @@ class StudioScreen(Screen):
     def refresh_bottom_layers_strip(self):
         self.layers_strip.clear_widgets()
         bg_card = BoxLayout(orientation='vertical', size_hint=(None, None), size=(92, 110), padding=4, spacing=3)
-        with bg_card.canvas.before:
-            Color(0.16, 0.22, 0.30, 1)
-            bg_card.r = RoundedRectangle(pos=bg_card.pos, size=bg_card.size, radius=[10])
-        bg_card.bind(pos=lambda inst, val: setattr(inst.r, 'pos', val),
-                     size=lambda inst, val: setattr(inst.r, 'size', val))
+        style_frosted_panel(bg_card, fill_rgba=(0.16, 0.24, 0.34, 0.78), border_rgba=(1.0, 1.0, 1.0, 0.14), radius=16)
         if os.path.exists(self.current_bg_path):
             bg_card.add_widget(Image(source=self.current_bg_path, size_hint_y=0.65, allow_stretch=True))
-        bg_card.add_widget(Label(text=f"BG: {self.current_bg_name[:8]}", font_size='10sp', bold=True, size_hint_y=0.35))
+        bg_card.add_widget(Label(text=f"🖼 {self.current_bg_name[:7]}", font_size='10sp', bold=True, size_hint_y=0.35))
         self.layers_strip.add_widget(bg_card)
 
         for actor in self.actors:
             is_act = (actor == self.active_actor)
             c_card = BoxLayout(orientation='vertical', size_hint=(None, None), size=(92, 110), padding=4, spacing=3)
-            with c_card.canvas.before:
-                Color(1, 0.55, 0, 1) if is_act else Color(0.16, 0.16, 0.20, 1)
-                c_card.r = RoundedRectangle(pos=c_card.pos, size=c_card.size, radius=[10])
-            c_card.bind(pos=lambda inst, val: setattr(inst.r, 'pos', val),
-                        size=lambda inst, val: setattr(inst.r, 'size', val))
+            style_frosted_panel(
+                c_card,
+                fill_rgba=(0.25, 0.18, 0.12, 0.85) if is_act else (0.16, 0.16, 0.22, 0.75),
+                border_rgba=(1.0, 0.62, 0.12, 0.95) if is_act else (1.0, 1.0, 1.0, 0.12),
+                radius=16,
+            )
             cname = CHAR_DISPLAY_NAMES.get(actor.char_id, "Hero")
             btn_c = Button(background_normal=f"assets/{actor.char_id}_happy.png",
                            background_down=f"assets/{actor.char_id}_happy.png", size_hint_y=0.65)
             btn_c.bind(on_press=lambda inst, a=actor: self.focus_actor_from_layer(a))
             c_card.add_widget(btn_c)
-            c_card.add_widget(Label(text=cname[:10], font_size='10sp', bold=True, size_hint_y=0.35))
+            c_card.add_widget(Label(text=cname[:9], font_size='10sp', bold=True, size_hint_y=0.35))
             self.layers_strip.add_widget(c_card)
 
         for prop in self.scene_props:
             p_card = BoxLayout(orientation='vertical', size_hint=(None, None), size=(92, 110), padding=4, spacing=3)
-            with p_card.canvas.before:
-                Color(0.20, 0.16, 0.28, 1)
-                p_card.r = RoundedRectangle(pos=p_card.pos, size=p_card.size, radius=[10])
-            p_card.bind(pos=lambda inst, val: setattr(inst.r, 'pos', val),
-                        size=lambda inst, val: setattr(inst.r, 'size', val))
+            style_frosted_panel(p_card, fill_rgba=(0.20, 0.16, 0.28, 0.78), border_rgba=(1.0, 1.0, 1.0, 0.12), radius=16)
             if os.path.exists(prop["path"]):
                 p_card.add_widget(Image(source=prop["path"], size_hint_y=0.65, allow_stretch=True))
-            p_card.add_widget(Label(text=prop["label"][:10], font_size='10sp', bold=True, size_hint_y=0.35))
+            p_card.add_widget(Label(text=f"★ {prop['label'][:7]}", font_size='10sp', bold=True, size_hint_y=0.35))
             self.layers_strip.add_widget(p_card)
 
     def focus_actor_from_layer(self, actor):
         self.bottom_layers_panel.pos_hint = {'x': 0, 'y': -2}
-        self.btn_layers.set_bg((0.14, 0.14, 0.16, 1))
+        self.btn_layers.set_bg((0.20, 0.20, 0.28, 0.88))
         self.select_actor(actor, enter_edit=True)
 
     def toggle_add_item_popup(self, *args):
@@ -932,8 +1266,9 @@ class StudioScreen(Screen):
             self.add_item_popup.pos_hint = {'center_x': 0.5, 'y': -2}
         else:
             self.bottom_layers_panel.pos_hint = {'x': 0, 'y': -2}
-            self.btn_layers.set_bg((0.14, 0.14, 0.16, 1))
+            self.btn_layers.set_bg((0.20, 0.20, 0.28, 0.88))
             self.lib_popup.pos_hint = {'center_x': 0.5, 'y': -2}
+            self.between_fx_popup.pos_hint = {'center_x': 0.5, 'y': -2}
             self.add_item_popup.pos_hint = {'center_x': 0.5, 'y': 0.32}
 
     def go_screen(self, scr):
@@ -946,33 +1281,44 @@ class StudioScreen(Screen):
         self.exit_edit_mode()
         if not self.frames:
             self.capture_frame()
+        try:
+            save_unlimited_movie_package(self.frames, bg_path=self.current_bg_path, movie_title="My Movie")
+        except Exception as e:
+            print("Unlimited export backup note:", e)
+
         scene_meta = {
             "bg_path": self.current_bg_path,
             "char_ids": [a.char_id for a in self.actors],
             "active_char_id": self.active_actor.char_id if self.active_actor else (self.actors[0].char_id if self.actors else "c03_ramu"),
             "char_names": CHAR_DISPLAY_NAMES,
+            "export_dir": get_customer_export_dir(),
         }
-        exp_scr = self.manager.get_screen('export_details')
-        exp_scr.prepare_export(self.frames, self.music_on, scene_meta)
-        self.manager.current = 'export_details'
+        try:
+            exp_scr = self.manager.get_screen('export_details')
+            exp_scr.prepare_export(self.frames, self.music_on, scene_meta)
+            self.manager.current = 'export_details'
+        except Exception as e:
+            print("Export screen open error:", e)
 
     def open_library_browser(self, category):
         self._hide_zoom_line()
         self.current_lib_cat = category
         self._hide_all_popups()
         self.bottom_layers_panel.pos_hint = {'x': 0, 'y': -2}
-        self.btn_layers.set_bg((0.14, 0.14, 0.16, 1))
+        self.btn_layers.set_bg((0.20, 0.20, 0.28, 0.88))
         self.lib_grid.clear_widgets()
 
         if category == "memes":
-            self.lib_title.text = "35 Music & Memes"
+            self.lib_title.text = "🎵 35"
             for wav in sorted(glob.glob("assets/sfx/*.wav") + glob.glob("assets/sfx/*.mp3")):
                 bname = os.path.splitext(os.path.basename(wav))[0].replace("_", " ").upper()
-                b = RoundedBtn(text=bname, font_size='10sp', bold=True, bg_color=(0.22, 0.35, 0.65, 1), size_hint_y=None, height=58, radius=10)
+                b = make_round_btn(text=bname, font_size='10sp', bg_color=(0.22, 0.35, 0.65, 1))
+                b.size_hint_y = None
+                b.height = 56
                 b.bind(on_press=lambda inst, p=wav: self.play_meme_sound(p))
                 self.lib_grid.add_widget(b)
         elif category == "stickers":
-            self.lib_title.text = "30 Pro Stickers"
+            self.lib_title.text = "★ 30"
             for sp in sorted(glob.glob("assets/stickers/*.png")):
                 card = BoxLayout(orientation='vertical', size_hint_y=None, height=85, padding=4)
                 btn = Button(background_normal=sp, background_down=sp)
@@ -980,7 +1326,7 @@ class StudioScreen(Screen):
                 card.add_widget(btn)
                 self.lib_grid.add_widget(card)
         elif category == "vehicles":
-            self.lib_title.text = "15 Live Vehicles (Train/Bike/Car)"
+            self.lib_title.text = "🚗 15"
             for vp in sorted(glob.glob("assets/vehicles/*.png")):
                 vname = os.path.splitext(os.path.basename(vp))[0].split("_", 1)[-1].upper()
                 card = BoxLayout(orientation='vertical', size_hint_y=None, height=95, padding=3)
@@ -990,21 +1336,27 @@ class StudioScreen(Screen):
                 card.add_widget(Label(text=vname, size_hint_y=0.28, font_size='10sp', bold=True))
                 self.lib_grid.add_widget(card)
         elif category in ("actions", "actions_all"):
-            self.lib_title.text = "25 Live Actions"
+            self.lib_title.text = "⚡ 25"
             for act in LIVE_ACTIONS_25:
-                b = RoundedBtn(text=act, font_size='10sp', bold=True, bg_color=(0.85, 0.42, 0.12, 1), size_hint_y=None, height=54, radius=10)
+                b = make_round_btn(text=act, font_size='10sp', bg_color=(0.85, 0.42, 0.12, 1))
+                b.size_hint_y = None
+                b.height = 54
                 b.bind(on_press=lambda inst, a=act: self.apply_live_action(a, all_chars=(category == "actions_all")))
                 self.lib_grid.add_widget(b)
         elif category == "expressions":
-            self.lib_title.text = "20 Face Expressions"
+            self.lib_title.text = "☺ 20"
             for exp in EXPRESSIONS_20:
-                b = RoundedBtn(text=exp.upper(), font_size='11sp', bold=True, bg_color=(0.45, 0.25, 0.65, 1), size_hint_y=None, height=54, radius=10)
+                b = make_round_btn(text=exp.upper(), font_size='11sp', bg_color=(0.45, 0.25, 0.65, 1))
+                b.size_hint_y = None
+                b.height = 54
                 b.bind(on_press=lambda inst, e=exp: self.apply_expression(e))
                 self.lib_grid.add_widget(b)
         elif category == "vfx":
-            self.lib_title.text = "15 Screen Effects"
+            self.lib_title.text = "✦ 15"
             for vfx in SCREEN_VFX_15:
-                b = RoundedBtn(text=vfx, font_size='10sp', bold=True, bg_color=(0.18, 0.55, 0.45, 1), size_hint_y=None, height=54, radius=10)
+                b = make_round_btn(text=vfx, font_size='10sp', bg_color=(0.18, 0.55, 0.45, 1))
+                b.size_hint_y = None
+                b.height = 54
                 b.bind(on_press=lambda inst, v=vfx: self.set_screen_vfx(v))
                 self.lib_grid.add_widget(b)
         self.lib_popup.pos_hint = {'center_x': 0.5, 'y': 0.24}
@@ -1090,6 +1442,7 @@ class StudioScreen(Screen):
         self.current_bg_path = bg_file
         self.current_bg_name = os.path.splitext(os.path.basename(bg_file))[0].replace("bg_", "").split("_", 1)[-1]
         mode = getattr(App.get_running_app(), 'movie_mode', 'portrait')
+        apply_movie_orientation(mode)
         self.stage.clear_widgets()
         self.actors.clear()
         self.scene_props.clear()
@@ -1099,35 +1452,20 @@ class StudioScreen(Screen):
         self._sync_js_buttons_visual()
         self.refresh_timeline_strip()
 
+        self._apply_studio_layout_for_mode(mode)
+
         if mode == "landscape":
-            self.stage.size_hint = (0.68, 0.62)
-            self.stage.pos_hint = {'x': 0.15, 'y': 0.35}
-            self.vfx_layer.size_hint = (0.68, 0.62)
-            self.vfx_layer.pos_hint = {'x': 0.15, 'y': 0.35}
-            self.left_rail.size_hint = (0.10, 0.61)
-            self.left_rail.pos_hint = {'x': 0.02, 'y': 0.35}
-            self.right_rail.size_hint = (0.10, 0.50)
-            self.right_rail.pos_hint = {'x': 0.87, 'y': 0.35}
-            self.btn_export.size_hint = (0.14, 0.08)
-            self.btn_export.pos_hint = {'x': 0.84, 'y': 0.90}
             rel_positions = [(0.15, 0.06), (0.35, 0.06), (0.55, 0.06), (0.72, 0.06), (0.25, 0.04),
                              (0.45, 0.04), (0.65, 0.04), (0.10, 0.02), (0.80, 0.02), (0.50, 0.02)]
         else:
-            self.stage.size_hint = (0.72, 0.56)
-            self.stage.pos_hint = {'x': 0.14, 'y': 0.36}
-            self.vfx_layer.size_hint = (0.72, 0.56)
-            self.vfx_layer.pos_hint = {'x': 0.14, 'y': 0.36}
-            self.left_rail.size_hint = (0.11, 0.56)
-            self.left_rail.pos_hint = {'x': 0.015, 'y': 0.36}
-            self.right_rail.size_hint = (0.11, 0.46)
-            self.right_rail.pos_hint = {'x': 0.875, 'y': 0.36}
-            self.btn_export.size_hint = (0.22, 0.055)
-            self.btn_export.pos_hint = {'x': 0.75, 'y': 0.93}
             rel_positions = [(0.12, 0.06), (0.52, 0.06), (0.32, 0.04), (0.65, 0.04), (0.08, 0.02),
                              (0.45, 0.02), (0.70, 0.02), (0.22, 0.01), (0.58, 0.01), (0.38, 0.01)]
 
         if os.path.exists(bg_file):
-            self.stage.add_widget(Image(source=bg_file, size_hint=(1, 1), pos_hint={'x': 0, 'y': 0}, allow_stretch=True, keep_ratio=False))
+            self.stage_bg_img = Image(source=bg_file, size_hint=(1, 1), pos_hint={'x': 0, 'y': 0}, allow_stretch=True, keep_ratio=False)
+            self.stage.add_widget(self.stage_bg_img)
+        else:
+            self.stage_bg_img = None
 
         self.speech_bubble = Label(text="", font_size='13sp', bold=True, color=(0.1, 0.1, 0.1, 1),
                                    size_hint=(0.88, 0.14), pos_hint={'center_x': 0.5, 'y': 0.82})
@@ -1165,14 +1503,14 @@ class StudioScreen(Screen):
         actor.edit_mode = enter_edit
         actor.layout_parts()
         vname, _ = VOICE_PROFILES[actor.voice_idx]
-        self.btn_voice.text = f"Voice:\n{vname}"
+        self.btn_voice.text = f"🔊\n{vname}"
         if enter_edit:
             self._hide_all_popups()
             self._hide_all_bottom_panels()
-            self.btn_layers.set_bg((0.14, 0.14, 0.16, 1))
+            self.btn_layers.set_bg((0.20, 0.20, 0.28, 0.88))
             self.edit_panel.pos_hint = {'x': 0, 'y': 0}
             self.lbl_edit_header.opacity = 1
-            self.lbl_edit_header.text = f"Edit Character ({CHAR_DISPLAY_NAMES.get(actor.char_id, 'Hero')})"
+            self.lbl_edit_header.text = f"✎ {CHAR_DISPLAY_NAMES.get(actor.char_id, 'Hero')}"
         else:
             self.exit_edit_mode()
 
@@ -1197,7 +1535,7 @@ class StudioScreen(Screen):
         if self.active_actor:
             self.active_actor.voice_idx = (self.active_actor.voice_idx + 1) % len(VOICE_PROFILES)
             vname, _ = VOICE_PROFILES[self.active_actor.voice_idx]
-            self.btn_voice.text = f"Voice:\n{vname}"
+            self.btn_voice.text = f"🔊\n{vname}"
 
     def delete_selected_actor(self, *args):
         self._hide_zoom_line()
@@ -1242,11 +1580,14 @@ class StudioScreen(Screen):
                 a.layout_parts()
         poses_snap = self._collect_all_poses()
         path = f"temp_f_{int(time.time() * 1000)}_{len(self.frames)}.png"
-        self.stage.export_to_png(path)
+        try:
+            self.stage.export_to_png(path)
+        except Exception:
+            path = self.current_bg_path
         act_cid = self.active_actor.char_id if self.active_actor else (self.actors[0].char_id if self.actors else "c03_ramu")
         self.frames.append({
             "path": path, "char_id": act_cid, "char_name": CHAR_DISPLAY_NAMES.get(act_cid, "Hero"),
-            "tag": "frame", "length_w": 78.0, "poses": poses_snap,
+            "tag": "frame", "between_fx": "None", "length_w": 78.0, "poses": poses_snap,
         })
         self.selected_frame_idx = len(self.frames) - 1
         self.refresh_timeline_strip()
@@ -1262,21 +1603,19 @@ class StudioScreen(Screen):
                 self._restore_all_poses(self.frames[self.selected_frame_idx].get("poses", {}))
             self.refresh_timeline_strip()
 
-    def redo_frame(self, *args):
-        if self.redo_stack:
-            restored = self.redo_stack.pop()
-            if os.path.exists(restored.get("path", "")):
-                self.frames.append(restored)
-                self.selected_frame_idx = len(self.frames) - 1
-                self._restore_all_poses(restored.get("poses", {}))
-                self.refresh_timeline_strip()
-
     def start_preview(self, *args):
         self._hide_zoom_line()
+        if self.last_voice_path and os.path.exists(self.last_voice_path):
+            try:
+                snd = SoundLoader.load(self.last_voice_path)
+                if snd:
+                    snd.play()
+            except Exception:
+                pass
         if self.is_playing_smooth:
             self.is_playing_smooth = False
             Clock.unschedule(self._step_smooth_playback)
-            self.btn_play.text = "Play"
+            self.btn_play.text = "▶"
             for a in self.actors:
                 a.layout_parts()
             return
@@ -1287,7 +1626,7 @@ class StudioScreen(Screen):
             a.live_action = "Stop Action"
             a.layout_parts()
         self.is_playing_smooth = True
-        self.btn_play.text = "Stop"
+        self.btn_play.text = "■"
         self._play_pair_idx = 0
         self._play_sub_step = 0
         self._play_total_sub_steps = 14
@@ -1312,7 +1651,7 @@ class StudioScreen(Screen):
         if not self.is_playing_smooth or len(self.frames) < 2:
             self.is_playing_smooth = False
             Clock.unschedule(self._step_smooth_playback)
-            self.btn_play.text = "Play"
+            self.btn_play.text = "▶"
             for a in self.actors:
                 a.layout_parts()
             return
@@ -1323,7 +1662,7 @@ class StudioScreen(Screen):
             if self._play_pair_idx >= len(self.frames) - 1:
                 self.is_playing_smooth = False
                 Clock.unschedule(self._step_smooth_playback)
-                self.btn_play.text = "Play"
+                self.btn_play.text = "▶"
                 self._restore_all_poses(self.frames[-1].get("poses", {}))
                 self.selected_frame_idx = len(self.frames) - 1
                 self.refresh_timeline_strip()
@@ -1407,4 +1746,6 @@ class StudioScreen(Screen):
         elif vname in ("Bacha", "Bachi", "Ladki", "Aunty"):
             flat = np.tanh(flat * 1.15) * 0.92
 
-        write_wav_safe("temp_voice.wav", self.sample_rate, np.int16(np.clip(flat, -1.0, 1.0) * 32767))
+        out_wav = "temp_voice.wav"
+        write_wav_safe(out_wav, self.sample_rate, np.int16(np.clip(flat, -1.0, 1.0) * 32767))
+        self.last_voice_path = out_wav
