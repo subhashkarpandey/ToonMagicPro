@@ -7,6 +7,7 @@ import glob
 import random
 import wave
 import copy
+import threading
 import numpy as np
 
 try:
@@ -71,7 +72,7 @@ AUTOSAVE_DRAFT_FILE = os.path.abspath("autosave_draft.json")
 
 
 class ClippedStage(FloatLayout):
-    """Safe stage layout without StencilView stack underflow."""
+    """Full-screen stage layout without StencilView stack underflow."""
     pass
 
 
@@ -116,11 +117,13 @@ def export_clean_full_hd(cartoon_canvas, ui_widgets_to_hide, audio_path, output_
                          dialogue_timeline=None, char_positions=None,
                          on_update_time=None):
     width, height = 1920, 1080
-    total_frames = max(1, min(int(duration * fps), 900))
+    total_frames = max(1, min(int(duration * fps), 600))
     director = AutoCameraDirector(width, height)
 
+    hidden_prev = []
     for widget in (ui_widgets_to_hide or []):
         if widget is not None:
+            hidden_prev.append((widget, widget.opacity, widget.disabled))
             widget.opacity = 0
             widget.disabled = True
 
@@ -139,9 +142,9 @@ def export_clean_full_hd(cartoon_canvas, ui_widgets_to_hide, audio_path, output_
 
     ffmpeg_cmd.extend([
         '-c:v', 'libx264',
-        '-preset', 'fast',
-        '-crf', '16',
-        '-b:v', '12000k',
+        '-preset', 'ultrafast',
+        '-crf', '18',
+        '-b:v', '10000k',
         '-pix_fmt', 'yuv420p',
     ])
     if has_audio:
@@ -205,10 +208,12 @@ def export_clean_full_hd(cartoon_canvas, ui_widgets_to_hide, audio_path, output_
                 process.wait(timeout=10)
             except Exception:
                 pass
-        for widget in (ui_widgets_to_hide or []):
-            if widget is not None:
-                widget.opacity = 1
-                widget.disabled = False
+        for widget, prev_op, prev_dis in hidden_prev:
+            try:
+                widget.opacity = prev_op
+                widget.disabled = prev_dis
+            except Exception:
+                pass
 
 
 def ensure_android_permissions():
@@ -415,10 +420,9 @@ def apply_movie_orientation(mode):
             pass
     else:
         try:
-            if is_land:
-                Window.size = (844, 420)
-            else:
-                Window.size = (390, 844)
+            target_sz = (844, 420) if is_land else (390, 844)
+            if tuple(Window.size) != target_sz:
+                Window.size = target_sz
         except Exception:
             pass
 
@@ -460,8 +464,7 @@ def attach_full_screen_root(screen, root):
 
     _sync_root()
     Clock.schedule_once(_sync_root, 0)
-    Clock.schedule_once(_sync_root, 0.2)
-    screen.bind(pos=_sync_root, size=_sync_root, on_pre_enter=_sync_root, on_enter=_sync_root)
+    screen.bind(pos=_sync_root, size=_sync_root)
     Window.bind(size=_sync_root)
 
 
@@ -1181,6 +1184,7 @@ class StudioScreen(Screen):
         self.undo_history = []
         self.redo_history = []
         self._is_restoring_undo = False
+        self._is_exporting_now = False
         self.is_recording = False
         self.audio_chunks = []
         self.current_volume = 0.0
@@ -1195,31 +1199,33 @@ class StudioScreen(Screen):
         self.active_vfx = "None (Clear)"
         self.vfx_particles = []
         self.timeline_mode = "normal"
+        self._js_buttons_hidden = False
+        self._last_js_zone_tap = 0.0
+        self._hidden_during_play = []
 
         self.is_playing_smooth = False
         self._play_pair_idx = 0
         self._play_end_idx = 0
         self._play_sub_step = 0
-        self._play_total_sub_steps = 10
+        self._play_total_sub_steps = 16
 
         self.root = FloatLayout()
         attach_full_screen_root(self, self.root)
         attach_blur_wallpaper_bg(self.root, center_shadow=False)
 
-        self.stage = ClippedStage(size_hint=(0.74, 0.57), pos_hint={'x': 0.13, 'y': 0.355})
-        style_frosted_panel(self.stage, fill_rgba=(0.08, 0.09, 0.12, 0.65), radius=10)
-        self.stage.bind(on_touch_down=self._on_stage_touch_down, on_touch_up=self._on_stage_touch_up)
+        self.stage = ClippedStage(size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
+        self.stage.bind(on_touch_down=self._on_stage_touch_down, on_touch_move=self._on_stage_touch_move, on_touch_up=self._on_stage_touch_up)
         self.root.add_widget(self.stage)
 
         self.speech_bubble = Label(
             text="", font_size='12sp', bold=True, color=(1, 1, 1, 1),
-            size_hint=(0.88, 0.14), pos_hint={'center_x': 0.5, 'y': 0.82}
+            size_hint=(0.88, 0.14), pos_hint={'center_x': 0.5, 'y': 0.80}
         )
         self.stage.add_widget(self.speech_bubble)
 
-        self.vfx_layer = ClippedStage(size_hint=(0.74, 0.57), pos_hint={'x': 0.13, 'y': 0.355})
+        self.vfx_layer = ClippedStage(size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
         self.root.add_widget(self.vfx_layer)
-        Clock.schedule_interval(self._animate_screen_vfx, 0.06)
+        Clock.schedule_interval(self._animate_screen_vfx, 0.08)
 
         self.border_masks = FloatLayout(size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
         self.border_masks.bind(pos=self._redraw_border_masks, size=self._redraw_border_masks)
@@ -1230,52 +1236,54 @@ class StudioScreen(Screen):
                                      color=(1.0, 0.76, 0.25, 1), pos_hint={'center_x': 0.5, 'y': 0.455}, opacity=0)
         self.root.add_widget(self.lbl_edit_header)
 
-        self.btn_export = RoundedBtn(text="Export", font_size='11sp', bold=True, bg_color=(1, 0.58, 0, 1), radius=8,
-                                     size_hint=(0.18, 0.048), pos_hint={'x': 0.80, 'y': 0.935})
-        self.btn_export.bind(on_press=self.toggle_export_mode_popup)
-
-        self.top_quick_bar = BoxLayout(orientation='horizontal', spacing=4, size_hint=(0.76, 0.048), pos_hint={'x': 0.02, 'y': 0.935})
-        btn_back = RoundedBtn(text="<-", font_size='13sp', bold=True, bg_color=(0.16, 0.16, 0.20, 1), radius=8, size_hint_x=0.17)
+        self.top_quick_bar = BoxLayout(orientation='horizontal', spacing=6, size_hint=(None, None), size=(48, 42), pos_hint={'x': 0.015, 'top': 0.992})
+        btn_back = RoundedBtn(text="<-", font_size='13sp', bold=True, bg_color=(0.16, 0.16, 0.20, 0.88), radius=10, size_hint=(None, None), size=(48, 40))
         btn_back.bind(on_press=self.go_back_to_home)
-        btn_bg_open = RoundedBtn(text="BG", font_size='10sp', bold=True, bg_color=(0.20, 0.48, 0.80, 1), radius=8, size_hint_x=0.25)
-        btn_bg_open.bind(on_press=lambda x: self.go_screen('bg_select'))
-        btn_char_open = RoundedBtn(text="Char", font_size='10sp', bold=True, bg_color=(0.85, 0.42, 0.12, 1), radius=8, size_hint_x=0.27)
-        btn_char_open.bind(on_press=lambda x: self.go_screen('char_select'))
-        self.btn_ratio_toggle = RoundedBtn(text="9:16", font_size='10sp', bold=True, bg_color=(0.22, 0.62, 0.42, 1), radius=8, size_hint_x=0.31)
-        self.btn_ratio_toggle.bind(on_press=self.toggle_aspect_ratio)
-        for w in [btn_back, btn_bg_open, btn_char_open, self.btn_ratio_toggle]:
-            self.top_quick_bar.add_widget(w)
+        self.top_quick_bar.add_widget(btn_back)
         self.root.add_widget(self.top_quick_bar)
+
+        self.btn_export = RoundedBtn(text="Export", font_size='11sp', bold=True, bg_color=(1, 0.58, 0, 0.95), radius=10,
+                                     size_hint=(None, None), size=(68, 40), pos_hint={'right': 0.985, 'top': 0.988})
+        self.btn_export.bind(on_press=self.toggle_export_mode_popup)
         self.root.add_widget(self.btn_export)
 
-        # Left rail with small, curved, close-together Undo & Redo buttons
-        self.left_rail = BoxLayout(orientation='vertical', spacing=5, size_hint=(0.10, 0.56), pos_hint={'x': 0.015, 'y': 0.36})
-        self.ur_bar = BoxLayout(orientation='horizontal', spacing=3, size_hint_y=None, height=34)
-        btn_undo = RoundedBtn(text="Undo", font_size='8sp', bold=True, bg_color=(0.16, 0.16, 0.20, 1), radius=10)
-        btn_undo.bind(on_press=self.undo_last_action)
-        btn_redo = RoundedBtn(text="Redo", font_size='8sp', bold=True, bg_color=(0.16, 0.16, 0.20, 1), radius=10)
-        btn_redo.bind(on_press=self.redo_last_action)
-        self.ur_bar.add_widget(btn_undo)
-        self.ur_bar.add_widget(btn_redo)
+        self.left_rail = BoxLayout(orientation='vertical', spacing=5, size_hint=(None, None), size=(48, 240), pos_hint={'x': 0.015, 'top': 0.932})
+        self.btn_ratio_toggle = RoundedBtn(
+            text="9:16", font_size='8sp', bold=True, bg_color=(0.22, 0.62, 0.42, 0.92),
+            radius=8, size_hint=(None, None), size=(30, 42)
+        )
+        self.btn_ratio_toggle.bind(on_press=self.toggle_aspect_ratio)
 
-        self.btn_layers = RoundedBtn(text="Layers", font_size='10sp', bold=True, bg_color=(0.14, 0.14, 0.16, 1), radius=10)
+        self.ur_stack = BoxLayout(orientation='vertical', spacing=4, size_hint_y=None, height=84)
+        btn_undo = RoundedBtn(text="Undo", font_size='9sp', bold=True, bg_color=(0.16, 0.16, 0.20, 0.85), radius=10, size_hint_y=None, height=40)
+        btn_undo.bind(on_press=self.undo_last_action)
+        btn_redo = RoundedBtn(text="Redo", font_size='9sp', bold=True, bg_color=(0.16, 0.16, 0.20, 0.85), radius=10, size_hint_y=None, height=40)
+        btn_redo.bind(on_press=self.redo_last_action)
+        self.ur_stack.add_widget(btn_undo)
+        self.ur_stack.add_widget(btn_redo)
+
+        self.btn_layers = RoundedBtn(text="Layers", font_size='8sp', bold=True, bg_color=(0.14, 0.14, 0.17, 0.85), radius=12, size_hint_y=None, height=42)
         self.btn_layers.bind(on_press=self.toggle_bottom_layers_panel)
-        btn_add_item = RoundedBtn(text="+\nAdd", font_size='10sp', bold=True, bg_color=(0.14, 0.14, 0.16, 1), radius=10)
+        btn_add_item = RoundedBtn(text="+ Add", font_size='8sp', bold=True, bg_color=(0.14, 0.14, 0.17, 0.85), radius=12, size_hint_y=None, height=42)
         btn_add_item.bind(on_press=self.toggle_add_item_popup)
-        for w in [self.ur_bar, self.btn_layers, btn_add_item]:
+        for w in [self.btn_ratio_toggle, self.ur_stack, self.btn_layers, btn_add_item]:
             self.left_rail.add_widget(w)
         self.root.add_widget(self.left_rail)
 
-        self.right_rail = BoxLayout(orientation='vertical', spacing=5, size_hint=(0.10, 0.52), pos_hint={'x': 0.885, 'y': 0.36})
-        self.btn_voice = RoundedBtn(text="Voice:\nLadka", font_size='9sp', bold=True, bg_color=(0.2, 0.5, 0.85, 1), radius=8)
+        self.right_rail = BoxLayout(orientation='vertical', spacing=5, size_hint=(None, None), size=(52, 285), pos_hint={'right': 0.985, 'y': 0.35})
+        btn_bg_side = RoundedBtn(text="BG", font_size='9sp', bold=True, bg_color=(0.20, 0.48, 0.80, 0.88), radius=12, size_hint_y=None, height=40)
+        btn_bg_side.bind(on_press=lambda x: self.go_screen('bg_select'))
+        btn_char_side = RoundedBtn(text="Char", font_size='9sp', bold=True, bg_color=(0.85, 0.42, 0.12, 0.88), radius=12, size_hint_y=None, height=40)
+        btn_char_side.bind(on_press=lambda x: self.go_screen('char_select'))
+        self.btn_voice = RoundedBtn(text="Voice:\nLadka", font_size='8sp', bold=True, bg_color=(0.2, 0.5, 0.85, 0.88), radius=12, size_hint_y=None, height=46)
         self.btn_voice.bind(on_press=self.cycle_voice_profile)
-        self.btn_mic = RoundedBtn(text="Mic\nHold", font_size='9sp', bold=True, bg_color=(0.85, 0.25, 0.25, 1), radius=8)
+        self.btn_mic = RoundedBtn(text="Mic\nHold", font_size='8sp', bold=True, bg_color=(0.85, 0.25, 0.25, 0.88), radius=12, size_hint_y=None, height=46)
         self.btn_mic.bind(on_press=self._on_mic_btn_down, on_release=self._on_mic_btn_up)
-        self.btn_play = RoundedBtn(text="Play", font_size='10sp', bold=True, bg_color=(0.16, 0.16, 0.19, 1), radius=8)
+        self.btn_play = RoundedBtn(text="Play", font_size='9sp', bold=True, bg_color=(0.16, 0.16, 0.19, 0.88), radius=12, size_hint_y=None, height=42)
         self.btn_play.bind(on_press=self.start_preview)
-        btn_add_f = RoundedBtn(text="+Frame", font_size='9sp', bold=True, bg_color=(0.18, 0.65, 0.35, 1), radius=8)
+        btn_add_f = RoundedBtn(text="+Frame", font_size='8sp', bold=True, bg_color=(0.18, 0.65, 0.35, 0.88), radius=12, size_hint_y=None, height=42)
         btn_add_f.bind(on_press=self.capture_frame)
-        for w in [self.btn_voice, self.btn_mic, self.btn_play, btn_add_f]:
+        for w in [btn_bg_side, btn_char_side, self.btn_voice, self.btn_mic, self.btn_play, btn_add_f]:
             self.right_rail.add_widget(w)
         self.root.add_widget(self.right_rail)
 
@@ -1290,8 +1298,9 @@ class StudioScreen(Screen):
         self.dialogue_box.add_widget(btn_ok_txt)
         self.root.add_widget(self.dialogue_box)
 
-        self.timeline_panel = FloatLayout(size_hint=(1, 0.33), pos_hint={'x': 0, 'y': 0})
-        style_frosted_panel(self.timeline_panel, fill_rgba=(0.06, 0.06, 0.08, 0.92), radius=12)
+        self.timeline_panel = FloatLayout(size_hint=(1, 0.26), pos_hint={'x': 0, 'y': 0})
+        style_frosted_panel(self.timeline_panel, fill_rgba=(0.06, 0.06, 0.08, 0.38), radius=12)
+        self.timeline_panel.bind(on_touch_down=self._on_timeline_panel_touch_down)
 
         self.frame_scroll = ScrollView(size_hint=(0.94, 0.56), pos_hint={'x': 0.03, 'y': 0.38})
         self.frame_strip = BoxLayout(orientation='horizontal', spacing=8, size_hint_x=None, padding=4)
@@ -1299,12 +1308,12 @@ class StudioScreen(Screen):
         self.frame_scroll.add_widget(self.frame_strip)
         self.timeline_panel.add_widget(self.frame_scroll)
 
-        self.js_bar = BoxLayout(orientation='horizontal', spacing=10, size_hint=(0.82, 0.18), pos_hint={'center_x': 0.5, 'y': 0.09})
-        self.btn_join = RoundedBtn(text="Join", font_size='10sp', bold=True, bg_color=(0.14, 0.14, 0.17, 1), radius=8)
+        self.js_bar = BoxLayout(orientation='horizontal', spacing=10, size_hint=(0.86, 0.24), pos_hint={'center_x': 0.5, 'y': 0.06})
+        self.btn_join = RoundedBtn(text="Join", font_size='10sp', bold=True, bg_color=(0.14, 0.14, 0.17, 0.88), radius=10)
         self.btn_join.bind(on_press=self.arm_join_mode)
-        self.btn_split = RoundedBtn(text="Split", font_size='10sp', bold=True, bg_color=(0.14, 0.14, 0.17, 1), radius=8)
+        self.btn_split = RoundedBtn(text="Split", font_size='10sp', bold=True, bg_color=(0.14, 0.14, 0.17, 0.88), radius=10)
         self.btn_split.bind(on_press=self.arm_split_mode)
-        self.btn_between_fx = RoundedBtn(text="Frame+FX", font_size='9sp', bold=True, bg_color=(0.14, 0.14, 0.17, 1), radius=8)
+        self.btn_between_fx = RoundedBtn(text="Frame+FX", font_size='9sp', bold=True, bg_color=(0.14, 0.14, 0.17, 0.88), radius=10)
         self.btn_between_fx.bind(on_press=self.toggle_between_fx_popup)
         self.js_bar.add_widget(self.btn_join)
         self.js_bar.add_widget(self.btn_split)
@@ -1328,8 +1337,8 @@ class StudioScreen(Screen):
         self.between_fx_popup.add_widget(bfx_grid)
         self.root.add_widget(self.between_fx_popup)
 
-        self.bottom_layers_panel = FloatLayout(size_hint=(1, 0.33), pos_hint={'x': 0, 'y': -2})
-        style_frosted_panel(self.bottom_layers_panel, fill_rgba=(0.06, 0.06, 0.09, 0.96), radius=12)
+        self.bottom_layers_panel = FloatLayout(size_hint=(1, 0.28), pos_hint={'x': 0, 'y': -2})
+        style_frosted_panel(self.bottom_layers_panel, fill_rgba=(0.06, 0.06, 0.09, 0.45), radius=12)
 
         self.layers_scroll = ScrollView(size_hint=(0.94, 0.88), pos_hint={'x': 0.03, 'y': 0.06})
         self.layers_strip = GridLayout(cols=1, spacing=6, size_hint_y=None, padding=[2, 4])
@@ -1338,8 +1347,8 @@ class StudioScreen(Screen):
         self.bottom_layers_panel.add_widget(self.layers_scroll)
         self.root.add_widget(self.bottom_layers_panel)
 
-        self.edit_panel = FloatLayout(size_hint=(1, 0.26), pos_hint={'x': 0, 'y': -2})
-        style_focus_shadow_card(self.edit_panel, fill_rgba=(0.08, 0.08, 0.11, 0.88), selected=False, radius=12)
+        self.edit_panel = FloatLayout(size_hint=(1, 0.24), pos_hint={'x': 0, 'y': -2})
+        style_focus_shadow_card(self.edit_panel, fill_rgba=(0.08, 0.08, 0.11, 0.82), selected=False, radius=12)
 
         edit_tools = BoxLayout(orientation='horizontal', spacing=4, size_hint=(0.72, 0.50), pos_hint={'x': 0.02, 'y': 0.25})
         btn_del = RoundedBtn(text="Delete", font_size='9sp', bg_color=(0.15, 0.15, 0.18, 1), radius=8)
@@ -1440,8 +1449,144 @@ class StudioScreen(Screen):
         self.add_widget(self.root)
         Clock.schedule_once(self._redraw_border_masks, 0.05)
 
+    def _ensure_studio_ui_visible(self):
+        if self.is_playing_smooth or self._is_exporting_now:
+            return
+        for w in (self.top_quick_bar, self.btn_export, self.left_rail, self.right_rail):
+            if w is not None:
+                w.opacity = 1
+                w.disabled = False
+        for child in list(self.right_rail.children):
+            child.opacity = 1
+            child.disabled = False
+        if self.bottom_layers_panel.pos_hint['y'] < 0:
+            self.timeline_panel.pos_hint = {'x': 0, 'y': 0}
+            self.timeline_panel.opacity = 1
+            self.timeline_panel.disabled = False
+
+    def on_enter(self):
+        self._ensure_studio_ui_visible()
+
+    def _set_js_buttons_visibility(self, hidden):
+        self._js_buttons_hidden = bool(hidden)
+        for b in (self.btn_join, self.btn_split, self.btn_between_fx):
+            b.opacity = 0.0 if self._js_buttons_hidden else 1.0
+            b.disabled = self._js_buttons_hidden
+
+    def _on_timeline_panel_touch_down(self, instance, touch):
+        in_lower_zone = touch.y <= (self.timeline_panel.y + self.timeline_panel.height * 0.45)
+        if not in_lower_zone:
+            return False
+        now = time.time()
+        dt_tap = now - self._last_js_zone_tap
+        self._last_js_zone_tap = now
+        if getattr(touch, "is_double_tap", False) or (0.0 < dt_tap <= 0.36):
+            self._set_js_buttons_visibility(not self._js_buttons_hidden)
+            return True
+        return False
+
+    def _get_all_ui_chrome_widgets(self):
+        widgets = [
+            ch for ch in self.root.children
+            if ch is not self.stage
+        ] + [
+            self.top_quick_bar,
+            self.btn_export,
+            self.left_rail,
+            self.right_rail,
+            self.btn_mic,
+            self.timeline_panel,
+            self.bottom_layers_panel,
+            self.edit_panel,
+            self.zoom_line,
+            self.dialogue_box,
+            self.border_masks,
+            self.vfx_layer,
+            self.lbl_edit_header,
+        ]
+        for a in self.actors:
+            for attr in ("mic_btn", "mic_icon", "edit_handles", "handle_box"):
+                w = getattr(a, attr, None)
+                if w is not None:
+                    widgets.append(w)
+        return widgets
+
+    def _hide_all_controls_for_playback(self):
+        self._hidden_during_play = []
+        keep_widgets = {self.btn_play, self.right_rail, self.root}
+        for w in self._get_all_ui_chrome_widgets():
+            if w is None or w in keep_widgets:
+                continue
+            self._hidden_during_play.append((w, w.opacity, w.disabled))
+            w.opacity = 0
+            w.disabled = True
+        for child in list(self.right_rail.children):
+            if child is not self.btn_play:
+                self._hidden_during_play.append((child, child.opacity, child.disabled))
+                child.opacity = 0
+                child.disabled = True
+
+    def _restore_controls_after_playback(self):
+        for w, prev_op, prev_dis in (self._hidden_during_play or []):
+            try:
+                w.opacity = prev_op
+                w.disabled = prev_dis
+            except Exception:
+                pass
+        self._hidden_during_play = []
+        if self._js_buttons_hidden:
+            self._set_js_buttons_visibility(True)
+
+    def _apply_directional_tilt_mirror(self, actor, dx):
+        if actor is None or abs(dx) < 0.5:
+            return
+        going_left = dx < 0
+        target_angle = 7.0 if going_left else -7.0
+        try:
+            if hasattr(actor, "angle"):
+                actor.angle = target_angle
+            elif hasattr(actor, "rotation"):
+                actor.rotation = target_angle
+        except Exception:
+            pass
+
+    def _on_stage_touch_down(self, instance, touch):
+        if self.bottom_layers_panel.pos_hint['y'] >= 0 and self.bottom_layers_panel.opacity > 0:
+            self.hide_bottom_layers_panel()
+        if not self.stage.collide_point(*touch.pos):
+            return False
+        self._push_undo_state()
+        for a in reversed(self.actors):
+            if a.collide_point(*touch.pos):
+                touch.ud['touched_actor'] = a
+                touch.ud['was_editing'] = bool(a.edit_mode)
+                touch.ud['down_pos'] = tuple(touch.pos)
+                touch.ud['last_x'] = float(touch.x)
+                return False
+        if self.edit_panel.pos_hint['y'] >= 0 and self.edit_panel.opacity > 0:
+            self.exit_edit_mode()
+        return False
+
+    def _on_stage_touch_move(self, instance, touch):
+        actor = touch.ud.get('touched_actor')
+        if actor is not None:
+            last_x = touch.ud.get('last_x', touch.x)
+            dx = float(touch.x) - float(last_x)
+            touch.ud['last_x'] = float(touch.x)
+            self._apply_directional_tilt_mirror(actor, dx)
+        return False
+
+    def _on_stage_touch_up(self, instance, touch):
+        actor = touch.ud.get('touched_actor')
+        if actor is not None:
+            dx = abs(touch.x - touch.ud.get('down_pos', (0, 0))[0])
+            dy = abs(touch.y - touch.ud.get('down_pos', (0, 0))[1])
+            if dx < 10 and dy < 10 and touch.ud.get('was_editing'):
+                Clock.schedule_once(lambda dt: self.exit_edit_mode(), 0.02)
+            self._schedule_autosave_draft()
+        return False
+
     def _get_open_ui_overlay(self):
-        """Return name of currently open popup/panel so Undo/Redo can step through UI layers too."""
         if self.lib_popup.pos_hint['y'] > 0:
             return "lib_popup"
         if self.add_item_popup.pos_hint['y'] > 0:
@@ -1486,30 +1631,6 @@ class StudioScreen(Screen):
         elif name == "edit_panel" and self.active_actor:
             self.select_actor(self.active_actor, enter_edit=True)
 
-    def _on_stage_touch_down(self, instance, touch):
-        if not self.stage.collide_point(*touch.pos):
-            return False
-        self._push_undo_state()
-        for a in reversed(self.actors):
-            if a.collide_point(*touch.pos):
-                touch.ud['touched_actor'] = a
-                touch.ud['was_editing'] = bool(a.edit_mode)
-                touch.ud['down_pos'] = tuple(touch.pos)
-                return False
-        if self.edit_panel.pos_hint['y'] >= 0 and self.edit_panel.opacity > 0:
-            self.exit_edit_mode()
-        return False
-
-    def _on_stage_touch_up(self, instance, touch):
-        actor = touch.ud.get('touched_actor')
-        if actor is not None:
-            dx = abs(touch.x - touch.ud.get('down_pos', (0, 0))[0])
-            dy = abs(touch.y - touch.ud.get('down_pos', (0, 0))[1])
-            if dx < 10 and dy < 10 and touch.ud.get('was_editing'):
-                Clock.schedule_once(lambda dt: self.exit_edit_mode(), 0.02)
-            self._save_autosave_draft()
-        return False
-
     def _capture_full_state_snapshot(self):
         return {
             "bg_path": self.current_bg_path,
@@ -1529,7 +1650,7 @@ class StudioScreen(Screen):
         if len(self.undo_history) > 60:
             self.undo_history.pop(0)
         self.redo_history.clear()
-        self._save_autosave_draft()
+        self._schedule_autosave_draft()
 
     def _apply_snapshot_state(self, snap):
         self._is_restoring_undo = True
@@ -1557,11 +1678,15 @@ class StudioScreen(Screen):
             self.dialogue_timeline = copy.deepcopy(snap.get("dialogue_timeline") or [])
             self.selected_frame_idx = -1
             self.refresh_timeline_strip()
-            self._save_autosave_draft()
+            self._schedule_autosave_draft()
         finally:
             self._is_restoring_undo = False
 
-    def _save_autosave_draft(self):
+    def _schedule_autosave_draft(self):
+        Clock.unschedule(self._save_autosave_draft_now)
+        Clock.schedule_once(self._save_autosave_draft_now, 0.35)
+
+    def _save_autosave_draft_now(self, *args):
         try:
             snap = self._capture_full_state_snapshot()
             with open(AUTOSAVE_DRAFT_FILE, "w", encoding="utf-8") as f:
@@ -1570,6 +1695,7 @@ class StudioScreen(Screen):
             pass
 
     def _clear_autosave_draft(self):
+        Clock.unschedule(self._save_autosave_draft_now)
         try:
             if os.path.exists(AUTOSAVE_DRAFT_FILE):
                 os.remove(AUTOSAVE_DRAFT_FILE)
@@ -1616,7 +1742,7 @@ class StudioScreen(Screen):
         if getattr(self, "speech_bubble", None) is None:
             self.speech_bubble = Label(
                 text="", font_size='12sp', bold=True, color=(1, 1, 1, 1),
-                size_hint=(0.88, 0.14), pos_hint={'center_x': 0.5, 'y': 0.82}
+                size_hint=(0.88, 0.14), pos_hint={'center_x': 0.5, 'y': 0.80}
             )
             self.stage.add_widget(self.speech_bubble)
         else:
@@ -1625,7 +1751,7 @@ class StudioScreen(Screen):
                 self.stage.add_widget(self.speech_bubble)
 
         self.exit_edit_mode()
-        Clock.schedule_once(self._redraw_border_masks, 0.1)
+        self._ensure_studio_ui_visible()
 
     def load_draft_data(self, data):
         self.setup_blank_scene()
@@ -1647,7 +1773,6 @@ class StudioScreen(Screen):
             self._is_restoring_undo = False
 
     def undo_last_action(self, *args):
-        """Step-by-step Undo: closes open popup/page first, then reverts each small change."""
         open_ui = self._get_open_ui_overlay()
         if open_ui:
             self._close_ui_overlay(open_ui)
@@ -1662,7 +1787,6 @@ class StudioScreen(Screen):
         self._apply_snapshot_state(prev_snap)
 
     def redo_last_action(self, *args):
-        """Step-by-step Redo: restores undone popup/page or undone change."""
         if not self.redo_history:
             return
         item = self.redo_history.pop()
@@ -1682,6 +1806,9 @@ class StudioScreen(Screen):
             self.export_mode_popup.pos_hint = {'center_x': 0.5, 'y': 0.42}
 
     def run_clean_export(self, movie_mode=True):
+        if self._is_exporting_now:
+            return
+        self._is_exporting_now = True
         self.export_mode_popup.pos_hint = {'center_x': 0.5, 'y': -2}
         ensure_android_permissions()
         self._hide_zoom_line()
@@ -1689,84 +1816,53 @@ class StudioScreen(Screen):
         if not self.frames:
             self.capture_frame()
 
-        out_dir = save_unlimited_movie_package(
-            self.frames,
-            bg_path=self.current_bg_path,
-            movie_title="My Movie",
-            movie_mode=movie_mode,
-            dialogue_timeline=self.dialogue_timeline,
-        )
+        frames_snap = copy.deepcopy(self.frames)
+        bg_snap = self.current_bg_path
+        timeline_snap = copy.deepcopy(self.dialogue_timeline)
+        char_ids_snap = [a.char_id for a in self.actors]
+        active_cid_snap = self.active_actor.char_id if self.active_actor else (self.actors[0].char_id if self.actors else "c03_ramu")
+        music_snap = self.music_on
 
-        ui_to_hide = [
-            self.top_quick_bar,
-            self.btn_export,
-            self.left_rail,
-            self.right_rail,
-            self.btn_mic,
-            self.timeline_panel,
-            self.bottom_layers_panel,
-            self.edit_panel,
-            self.zoom_line,
-            self.dialogue_box,
-        ]
-        for a in self.actors:
-            for attr in ("mic_btn", "mic_icon", "edit_handles", "handle_box"):
-                w = getattr(a, attr, None)
-                if w is not None:
-                    ui_to_hide.append(w)
+        def _bg_export():
+            try:
+                out_dir = save_unlimited_movie_package(
+                    frames_snap,
+                    bg_path=bg_snap,
+                    movie_title="My Movie",
+                    movie_mode=movie_mode,
+                    dialogue_timeline=timeline_snap,
+                )
+                mp4_out = os.path.join(out_dir, "movie_1080p.mp4")
+                self._clear_autosave_draft()
+                scene_meta = {
+                    "bg_path": bg_snap,
+                    "char_ids": char_ids_snap,
+                    "active_char_id": active_cid_snap,
+                    "char_names": CHAR_DISPLAY_NAMES,
+                    "export_dir": out_dir,
+                    "mp4_path": mp4_out if os.path.exists(mp4_out) else "",
+                    "movie_mode": movie_mode,
+                    "dialogue_timeline": timeline_snap,
+                }
+                Clock.schedule_once(lambda dt: self._finish_export_open(frames_snap, music_snap, scene_meta), 0)
+            except Exception as e:
+                print("Export thread note:", e)
+                Clock.schedule_once(lambda dt: setattr(self, "_is_exporting_now", False), 0)
 
-        sw = max(1.0, float(self.stage.width))
-        sh = max(1.0, float(self.stage.height))
-        char_positions = {}
-        for a in self.actors:
-            nx = ((a.center_x - self.stage.x) / sw) * 1920.0
-            ny = ((a.center_y - self.stage.y) / sh) * 1080.0
-            char_positions[a.char_id] = (nx, ny)
+        threading.Thread(target=_bg_export, daemon=True).start()
 
-        mp4_out = os.path.join(out_dir, "movie_1080p.mp4")
-        audio_src = self.last_voice_path if (self.last_voice_path and os.path.exists(self.last_voice_path)) else ""
-        total_dur = max(2.0, float(len(self.frames)) * 2.5)
-
-        def _update_at_t(t_sec):
-            if self.frames:
-                f_idx = min(len(self.frames) - 1, int(t_sec / 2.5))
-                self._restore_all_poses(self.frames[f_idx].get("poses", {}))
-
-        export_clean_full_hd(
-            cartoon_canvas=self.stage,
-            ui_widgets_to_hide=ui_to_hide,
-            audio_path=audio_src,
-            output_path=mp4_out,
-            duration=total_dur,
-            fps=30,
-            movie_mode=movie_mode,
-            dialogue_timeline=self.dialogue_timeline,
-            char_positions=char_positions,
-            on_update_time=_update_at_t,
-        )
-
-        self._clear_autosave_draft()
-
-        scene_meta = {
-            "bg_path": self.current_bg_path,
-            "char_ids": [a.char_id for a in self.actors],
-            "active_char_id": self.active_actor.char_id if self.active_actor else (self.actors[0].char_id if self.actors else "c03_ramu"),
-            "char_names": CHAR_DISPLAY_NAMES,
-            "export_dir": out_dir,
-            "mp4_path": mp4_out if os.path.exists(mp4_out) else "",
-            "movie_mode": movie_mode,
-            "dialogue_timeline": self.dialogue_timeline,
-        }
+    def _finish_export_open(self, frames_snap, music_snap, scene_meta):
+        self._is_exporting_now = False
+        self._ensure_studio_ui_visible()
         try:
             exp_scr = self.manager.get_screen('export_details')
-            exp_scr.prepare_export(self.frames, self.music_on, scene_meta)
+            exp_scr.prepare_export(frames_snap, music_snap, scene_meta)
             self.manager.current = 'export_details'
         except Exception as e:
             print("Export screen open error:", e)
 
     def _on_window_resized_sync(self, *args):
         if self.manager and self.manager.current == 'studio':
-            self._redraw_border_masks()
             self._reposition_actors_on_stage()
 
     def _reposition_actors_on_stage(self, *args):
@@ -1782,7 +1878,7 @@ class StudioScreen(Screen):
             frac_x = (i + 1.0) / float(count + 1.0)
             a.pos_hint = {}
             a.x = sx + sw * frac_x - a.width * 0.5
-            a.y = sy + sh * 0.05
+            a.y = sy + sh * 0.28
             a._clamp_to_parent()
             a.layout_parts()
 
@@ -1833,7 +1929,7 @@ class StudioScreen(Screen):
 
     def go_back_to_home(self, *args):
         if self.current_bg_path or self.actors or self.frames:
-            self._save_autosave_draft()
+            self._save_autosave_draft_now()
         App.get_running_app().movie_mode = "portrait"
         apply_movie_orientation("portrait")
         self.manager.current = 'home'
@@ -1845,39 +1941,32 @@ class StudioScreen(Screen):
         app.movie_mode = new_mode
         apply_movie_orientation(new_mode)
         self._apply_studio_layout_for_mode(new_mode)
-        for delay in (0.05, 0.18, 0.35):
-            Clock.schedule_once(self._redraw_border_masks, delay)
-            Clock.schedule_once(self._reposition_actors_on_stage, delay)
+        self._ensure_studio_ui_visible()
 
     def _apply_studio_layout_for_mode(self, mode):
+        self.stage.size_hint = (1, 1)
+        self.stage.pos_hint = {'x': 0, 'y': 0}
+        self.vfx_layer.size_hint = (1, 1)
+        self.vfx_layer.pos_hint = {'x': 0, 'y': 0}
+
         if mode == "landscape":
             self.btn_ratio_toggle.text = "16:9"
-            self.top_quick_bar.size_hint = (0.68, 0.08)
-            self.top_quick_bar.pos_hint = {'x': 0.02, 'y': 0.90}
-            self.stage.size_hint = (0.68, 0.56)
-            self.stage.pos_hint = {'x': 0.16, 'y': 0.33}
-            self.vfx_layer.size_hint = (0.68, 0.56)
-            self.vfx_layer.pos_hint = {'x': 0.16, 'y': 0.33}
-            self.left_rail.size_hint = (0.10, 0.55)
-            self.left_rail.pos_hint = {'x': 0.02, 'y': 0.34}
-            self.right_rail.size_hint = (0.10, 0.55)
-            self.right_rail.pos_hint = {'x': 0.88, 'y': 0.34}
-            self.btn_export.size_hint = (0.14, 0.08)
-            self.btn_export.pos_hint = {'x': 0.84, 'y': 0.90}
+            self.btn_ratio_toggle.size = (48, 26)
+            self.top_quick_bar.size = (48, 40)
+            self.top_quick_bar.pos_hint = {'x': 0.015, 'top': 0.985}
+            self.left_rail.pos_hint = {'x': 0.015, 'top': 0.875}
+            self.btn_export.size = (68, 36)
+            self.btn_export.pos_hint = {'right': 0.988, 'top': 0.985}
+            self.right_rail.pos_hint = {'right': 0.988, 'y': 0.28}
         else:
             self.btn_ratio_toggle.text = "9:16"
-            self.top_quick_bar.size_hint = (0.76, 0.048)
-            self.top_quick_bar.pos_hint = {'x': 0.02, 'y': 0.935}
-            self.stage.size_hint = (0.74, 0.57)
-            self.stage.pos_hint = {'x': 0.13, 'y': 0.355}
-            self.vfx_layer.size_hint = (0.74, 0.57)
-            self.vfx_layer.pos_hint = {'x': 0.13, 'y': 0.355}
-            self.left_rail.size_hint = (0.10, 0.56)
-            self.left_rail.pos_hint = {'x': 0.015, 'y': 0.36}
-            self.right_rail.size_hint = (0.10, 0.52)
-            self.right_rail.pos_hint = {'x': 0.885, 'y': 0.36}
-            self.btn_export.size_hint = (0.18, 0.048)
-            self.btn_export.pos_hint = {'x': 0.80, 'y': 0.935}
+            self.btn_ratio_toggle.size = (30, 42)
+            self.top_quick_bar.size = (48, 42)
+            self.top_quick_bar.pos_hint = {'x': 0.015, 'top': 0.992}
+            self.left_rail.pos_hint = {'x': 0.015, 'top': 0.932}
+            self.btn_export.size = (68, 40)
+            self.btn_export.pos_hint = {'right': 0.985, 'top': 0.990}
+            self.right_rail.pos_hint = {'right': 0.985, 'y': 0.34}
 
         self._reposition_actors_on_stage()
 
@@ -1901,7 +1990,7 @@ class StudioScreen(Screen):
         if not has_bg_layer and bg_file:
             self._register_layer_item("bg", f"BG: {self.current_bg_name[:8]}", bg_file)
         self._apply_layer_z_order()
-        self._save_autosave_draft()
+        self._schedule_autosave_draft()
 
     def update_stage_characters(self, char_list):
         self._push_undo_state()
@@ -1920,13 +2009,14 @@ class StudioScreen(Screen):
             cname = CHAR_DISPLAY_NAMES.get(cid, "Hero")
             self._register_layer_item("actor", cname, f"assets/{cid}_happy.png", actor_ref=actor)
 
-        Clock.schedule_once(self._reposition_actors_on_stage, 0.08)
+        self._reposition_actors_on_stage()
         if self.actors:
             self.select_actor(self.actors[0], enter_edit=False)
         else:
             self.active_actor = None
             self.exit_edit_mode()
-        self._save_autosave_draft()
+        self._ensure_studio_ui_visible()
+        self._schedule_autosave_draft()
 
     def _on_mic_btn_down(self, *args):
         ensure_android_permissions()
@@ -1939,7 +2029,7 @@ class StudioScreen(Screen):
     def _on_mic_btn_up(self, *args):
         target = self.active_actor or (self.actors[0] if self.actors else None)
         self.btn_mic.text = "Mic\nHold"
-        self.btn_mic.set_bg((0.85, 0.25, 0.25, 1))
+        self.btn_mic.set_bg((0.85, 0.25, 0.25, 0.88))
         if target:
             self.stop_hold_mic(target)
 
@@ -1984,13 +2074,13 @@ class StudioScreen(Screen):
     def _sync_js_buttons_visual(self):
         if self.timeline_mode == "join_armed":
             self.btn_join.set_bg((1, 0.58, 0, 1))
-            self.btn_split.set_bg((0.14, 0.14, 0.17, 1))
+            self.btn_split.set_bg((0.14, 0.14, 0.17, 0.88))
         elif self.timeline_mode == "split":
             self.btn_split.set_bg((0.20, 0.55, 0.95, 1))
-            self.btn_join.set_bg((0.14, 0.14, 0.17, 1))
+            self.btn_join.set_bg((0.14, 0.14, 0.17, 0.88))
         else:
-            self.btn_join.set_bg((0.14, 0.14, 0.17, 1))
-            self.btn_split.set_bg((0.14, 0.14, 0.17, 1))
+            self.btn_join.set_bg((0.14, 0.14, 0.17, 0.88))
+            self.btn_split.set_bg((0.14, 0.14, 0.17, 0.88))
 
     def arm_join_mode(self, *args):
         self.timeline_mode = "normal" if self.timeline_mode == "join_armed" else "join_armed"
@@ -2081,21 +2171,6 @@ class StudioScreen(Screen):
 
     def _redraw_border_masks(self, *args):
         self.border_masks.canvas.clear()
-        sx, sy = self.stage.x, self.stage.y
-        sw, sh = self.stage.width, self.stage.height
-        rw, rh = self.root.width, self.root.height
-        if rw <= 10 or rh <= 10:
-            return
-        with self.border_masks.canvas:
-            Color(0.05, 0.05, 0.07, 0.42)
-            if sx > 0:
-                Rectangle(pos=(0, 0), size=(sx, rh))
-            if sx + sw < rw:
-                Rectangle(pos=(sx + sw, 0), size=(rw - (sx + sw), rh))
-            if sy > 0:
-                Rectangle(pos=(0, 0), size=(rw, sy))
-            if sy + sh < rh:
-                Rectangle(pos=(0, sy + sh), size=(rw, rh - (sy + sh)))
 
     def _update_tl_bg(self, inst, val):
         self.tl_bg.pos, self.tl_bg.size = inst.pos, inst.size
@@ -2135,7 +2210,7 @@ class StudioScreen(Screen):
         self.bottom_layers_panel.pos_hint = {'x': 0, 'y': -2}
         self.bottom_layers_panel.opacity = 0
         self.bottom_layers_panel.disabled = True
-        self.btn_layers.set_bg((0.14, 0.14, 0.16, 1))
+        self.btn_layers.set_bg((0.14, 0.14, 0.17, 0.85))
         self.timeline_panel.pos_hint = {'x': 0, 'y': 0}
         self.timeline_panel.opacity = 1
         self.timeline_panel.disabled = False
@@ -2167,7 +2242,7 @@ class StudioScreen(Screen):
             self.bottom_layers_panel.pos_hint = {'x': 0, 'y': -2}
             self.bottom_layers_panel.opacity = 0
             self.bottom_layers_panel.disabled = True
-            self.btn_layers.set_bg((0.14, 0.14, 0.16, 1))
+            self.btn_layers.set_bg((0.14, 0.14, 0.17, 0.85))
             self.lib_popup.pos_hint = {'center_x': 0.5, 'y': -2}
             self.between_fx_popup.pos_hint = {'center_x': 0.5, 'y': -2}
             self.export_mode_popup.pos_hint = {'center_x': 0.5, 'y': -2}
@@ -2185,7 +2260,7 @@ class StudioScreen(Screen):
         self.bottom_layers_panel.pos_hint = {'x': 0, 'y': -2}
         self.bottom_layers_panel.opacity = 0
         self.bottom_layers_panel.disabled = True
-        self.btn_layers.set_bg((0.14, 0.14, 0.16, 1))
+        self.btn_layers.set_bg((0.14, 0.14, 0.17, 0.85))
         self.lib_grid.clear_widgets()
 
         if category == "memes":
@@ -2323,24 +2398,11 @@ class StudioScreen(Screen):
         self.dialogue_box.pos_hint = {'x': 0.16, 'y': -2}
 
     def _show_frame_on_stage(self, idx):
+        self._clear_playback_overlay()
         if not (0 <= idx < len(self.frames)):
             return
         fr = self.frames[idx]
         self._restore_all_poses(fr.get("poses", {}))
-        fpath = fr.get("path", "")
-        if fpath and os.path.exists(fpath):
-            if getattr(self, "_playback_overlay_img", None) is None:
-                self._playback_overlay_img = Image(
-                    source=fpath,
-                    size_hint=(1, 1),
-                    pos_hint={'x': 0, 'y': 0},
-                    allow_stretch=True,
-                    keep_ratio=False,
-                )
-                self.stage.add_widget(self._playback_overlay_img)
-            else:
-                self._playback_overlay_img.source = fpath
-                self._playback_overlay_img.reload()
 
     def _clear_playback_overlay(self):
         ov = getattr(self, "_playback_overlay_img", None)
@@ -2373,7 +2435,7 @@ class StudioScreen(Screen):
         if enter_edit:
             self._hide_all_popups()
             self._hide_all_bottom_panels()
-            self.btn_layers.set_bg((0.14, 0.14, 0.16, 1))
+            self.btn_layers.set_bg((0.14, 0.14, 0.17, 0.85))
             self.edit_panel.pos_hint = {'x': 0, 'y': 0}
             self.edit_panel.opacity = 1
             self.edit_panel.disabled = False
@@ -2461,33 +2523,71 @@ class StudioScreen(Screen):
             self.refresh_timeline_strip()
 
     def capture_frame(self, *args):
-        self._push_undo_state()
-        self._hide_zoom_line()
-        self._clear_playback_overlay()
-        was_edit = self.edit_panel.pos_hint['y'] >= 0 and self.edit_panel.opacity > 0
-        if was_edit:
-            for a in self.actors:
-                a.edit_mode = False
-                a.layout_parts()
-        poses_snap = self._collect_all_poses()
-        path = f"temp_f_{int(time.time() * 1000)}_{len(self.frames)}.png"
         try:
-            self.stage.export_to_png(path)
+            self._push_undo_state()
         except Exception:
-            path = self.current_bg_path
+            pass
+        try:
+            self._hide_zoom_line()
+            self._clear_playback_overlay()
+        except Exception:
+            pass
+
+        poses_snap = {}
+        try:
+            poses_snap = self._collect_all_poses()
+        except Exception:
+            poses_snap = {}
+
+        os.makedirs("temp_frames", exist_ok=True)
+        path = os.path.abspath(f"temp_frames/f_{int(time.time() * 1000)}_{len(self.frames)}.png")
+        saved_ok = False
+        try:
+            if PILImage is not None:
+                bg_p = self.current_bg_path
+                if bg_p and os.path.exists(bg_p):
+                    im = PILImage.open(bg_p).convert("RGB").resize((640, 360))
+                    im.save(path)
+                    saved_ok = True
+        except Exception:
+            saved_ok = False
+
+        if not saved_ok:
+            path = self.current_bg_path or ""
+
         act_cid = self.active_actor.char_id if self.active_actor else (self.actors[0].char_id if self.actors else "c03_ramu")
         self.frames.append({
-            "path": path, "char_id": act_cid, "char_name": CHAR_DISPLAY_NAMES.get(act_cid, "Hero"),
-            "tag": "frame", "between_fx": "None", "length_w": 116.0, "poses": poses_snap,
+            "path": path,
+            "char_id": act_cid,
+            "char_name": CHAR_DISPLAY_NAMES.get(act_cid, "Hero"),
+            "tag": "frame",
+            "between_fx": "None",
+            "length_w": 116.0,
+            "poses": poses_snap,
         })
         self.selected_frame_idx = -1
-        self.refresh_timeline_strip()
-        if was_edit and self.active_actor:
-            self.active_actor.edit_mode = True
-            self.active_actor.layout_parts()
+        try:
+            self.refresh_timeline_strip()
+        except Exception:
+            pass
+
+    def _stop_playback_and_show_ui(self):
+        self.is_playing_smooth = False
+        Clock.unschedule(self._step_smooth_playback)
+        self._clear_playback_overlay()
+        self.btn_play.text = "Play"
+        self._restore_controls_after_playback()
+        for a in self.actors:
+            a.layout_parts()
 
     def start_preview(self, *args):
         self._hide_zoom_line()
+        if self.is_playing_smooth:
+            self._stop_playback_and_show_ui()
+            return
+        if not self.frames:
+            return
+
         if self.last_voice_path and os.path.exists(self.last_voice_path):
             try:
                 snd = SoundLoader.load(self.last_voice_path)
@@ -2495,25 +2595,18 @@ class StudioScreen(Screen):
                     snd.play()
             except Exception:
                 pass
-        if self.is_playing_smooth:
-            self.is_playing_smooth = False
-            Clock.unschedule(self._step_smooth_playback)
-            self._clear_playback_overlay()
-            self.btn_play.text = "Play"
-            for a in self.actors:
-                a.layout_parts()
-            return
-        if not self.frames:
-            return
+
         for a in self.actors:
             a.edit_mode = False
+            a.is_selected = False
             a.live_action = "Stop Action"
             a.layout_parts()
 
+        self._hide_all_controls_for_playback()
         self.is_playing_smooth = True
         self.btn_play.text = "Stop"
         self._play_sub_step = 0
-        self._play_total_sub_steps = 10
+        self._play_total_sub_steps = 16
 
         if 0 <= self.selected_frame_idx < len(self.frames):
             self._play_pair_idx = self.selected_frame_idx
@@ -2523,56 +2616,64 @@ class StudioScreen(Screen):
             self._play_end_idx = len(self.frames) - 1
 
         self._show_frame_on_stage(self._play_pair_idx)
-        Clock.schedule_interval(self._step_smooth_playback, 0.05)
+        Clock.schedule_interval(self._step_smooth_playback, 0.04)
 
     def _apply_tween_step(self):
         if self._play_pair_idx >= self._play_end_idx or self._play_pair_idx >= len(self.frames) - 1:
             return
         fr_a = self.frames[self._play_pair_idx]
         fr_b = self.frames[self._play_pair_idx + 1]
-        t = self._play_sub_step / float(max(1, self._play_total_sub_steps))
+        raw_t = self._play_sub_step / float(max(1, self._play_total_sub_steps))
+        t = raw_t * raw_t * (3.0 - 2.0 * raw_t)
         for a in self.actors:
             snap_a = fr_a.get("poses", {}).get(a.char_id)
             snap_b = fr_b.get("poses", {}).get(a.char_id)
             if snap_a and snap_b:
-                a.apply_interpolated_pose(snap_a, snap_b, t)
+                try:
+                    a.apply_interpolated_pose(snap_a, snap_b, t)
+                except Exception:
+                    a.apply_pose_snapshot(snap_b if t >= 0.5 else snap_a)
+                xa = snap_a.get("x", a.x)
+                ya = snap_a.get("y", a.y)
+                xb = snap_b.get("x", xa)
+                yb = snap_b.get("y", ya)
+                a.pos_hint = {}
+                a.x = xa + (xb - xa) * t
+                a.y = ya + (yb - ya) * t
+                sa = snap_a.get("scale_val", a.scale_val)
+                sb = snap_b.get("scale_val", sa)
+                a.scale_val = sa + (sb - sa) * t
+                dx_step = xb - xa
+                if abs(dx_step) > 0.5:
+                    self._apply_directional_tilt_mirror(a, dx_step)
+                a.layout_parts()
             elif snap_b:
                 a.apply_pose_snapshot(snap_b)
 
     def _step_smooth_playback(self, dt):
         if not self.is_playing_smooth or not self.frames:
-            self.is_playing_smooth = False
-            Clock.unschedule(self._step_smooth_playback)
-            self._clear_playback_overlay()
-            self.btn_play.text = "Play"
+            self._stop_playback_and_show_ui()
             return
 
-        if len(self.frames) == 1:
+        if self._play_pair_idx == self._play_end_idx:
+            self._show_frame_on_stage(self._play_pair_idx)
             self._play_sub_step += 1
             if self._play_sub_step > self._play_total_sub_steps:
-                self.is_playing_smooth = False
-                Clock.unschedule(self._step_smooth_playback)
-                self._clear_playback_overlay()
-                self.btn_play.text = "Play"
-                self.selected_frame_idx = 0
+                self._stop_playback_and_show_ui()
                 self.refresh_timeline_strip()
             return
 
+        self._apply_tween_step()
         self._play_sub_step += 1
         if self._play_sub_step > self._play_total_sub_steps:
             self._play_sub_step = 0
-            if self._play_pair_idx >= self._play_end_idx:
-                self.is_playing_smooth = False
-                Clock.unschedule(self._step_smooth_playback)
-                self._clear_playback_overlay()
-                self.btn_play.text = "Play"
+            if self._play_pair_idx + 1 >= self._play_end_idx:
                 end_fr = self.frames[min(self._play_end_idx, len(self.frames) - 1)]
                 self._restore_all_poses(end_fr.get("poses", {}))
+                self._stop_playback_and_show_ui()
                 self.refresh_timeline_strip()
                 return
             self._play_pair_idx += 1
-            self._show_frame_on_stage(self._play_pair_idx)
-        self._apply_tween_step()
 
     def audio_callback(self, indata, frames, time_info, status):
         if self.is_recording:
