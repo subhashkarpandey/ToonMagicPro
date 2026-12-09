@@ -10,6 +10,15 @@ from kivy.clock import Clock
 
 from media_exports.export_engine import RoundedBtn
 from characters.actor_rig import VOICE_PROFILES
+from app_shell.studio_buttons import ProPngButton, PNG_BTN_DIR
+
+
+def _make_ring_action_btn(btn_key, text, font_size, bg_color, radius):
+    n_path = os.path.join(PNG_BTN_DIR, f"btn_{btn_key}_normal.png")
+    p_path = os.path.join(PNG_BTN_DIR, f"btn_{btn_key}_pressed.png")
+    if os.path.exists(n_path) and os.path.exists(p_path):
+        return ProPngButton(btn_key=btn_key)
+    return RoundedBtn(text=text, font_size=font_size, bold=True, bg_color=bg_color, radius=radius)
 
 
 class CharacterVoiceRingOverlay(FloatLayout):
@@ -62,7 +71,6 @@ class CharacterVoiceRingOverlay(FloatLayout):
             on_touch_up=self._on_ring_touch_up,
         )
 
-        # Light transparent bordered strip shown right next to button on hold release
         self.side_bar = BoxLayout(
             orientation="horizontal",
             spacing=5,
@@ -75,16 +83,10 @@ class CharacterVoiceRingOverlay(FloatLayout):
         )
         self.side_bar.bind(pos=self._redraw_side_border, size=self._redraw_side_border)
 
-        self.btn_listen = RoundedBtn(
-            text="Play", font_size="9sp", bold=True,
-            bg_color=(0.18, 0.55, 0.88, 0.88), radius=14
-        )
+        self.btn_listen = _make_ring_action_btn("play", "Play", "9sp", (0.18, 0.55, 0.88, 0.88), 14)
         self.btn_listen.bind(on_press=self._on_listen_voice)
 
-        self.btn_voice_edit = RoundedBtn(
-            text="Voice", font_size="9sp", bold=True,
-            bg_color=(0.55, 0.30, 0.78, 0.88), radius=14
-        )
+        self.btn_voice_edit = _make_ring_action_btn("voice", "Voice", "9sp", (0.55, 0.30, 0.78, 0.88), 14)
         self.btn_voice_edit.bind(on_press=self._on_cycle_voice)
 
         self.btn_ok = RoundedBtn(
@@ -159,8 +161,9 @@ class CharacterVoiceRingOverlay(FloatLayout):
             return
         self.char_logo.source = self._get_active_char_image()
         self.char_logo.reload()
-        vname = VOICE_PROFILES[actor.voice_idx][0] if VOICE_PROFILES else "Ladka"
-        self.btn_voice_edit.text = vname[:6]
+        if hasattr(self.btn_voice_edit, "text"):
+            vname = VOICE_PROFILES[actor.voice_idx][0] if VOICE_PROFILES else "Ladka"
+            self.btn_voice_edit.text = vname[:6]
         self._set_post_controls_visible(False)
 
         st = self.studio
@@ -246,7 +249,6 @@ class CharacterVoiceRingOverlay(FloatLayout):
             self._hold_trigger_ev.cancel()
             self._hold_trigger_ev = None
 
-        # Double-click enables moving the button anywhere
         if getattr(touch, "is_double_tap", False) or (0.0 < dt_tap <= 0.36):
             self._move_mode_active = True
             self._dragging = True
@@ -255,7 +257,6 @@ class CharacterVoiceRingOverlay(FloatLayout):
 
         self._move_mode_active = False
         self._dragging = False
-        # Start recording only when pressed and held
         self._hold_trigger_ev = Clock.schedule_once(self._begin_hold_recording, 0.18)
         return True
 
@@ -315,8 +316,9 @@ class CharacterVoiceRingOverlay(FloatLayout):
         if not actor or not VOICE_PROFILES:
             return
         self.studio.cycle_voice_profile()
-        vname = VOICE_PROFILES[actor.voice_idx][0]
-        self.btn_voice_edit.text = vname[:6]
+        if hasattr(self.btn_voice_edit, "text"):
+            vname = VOICE_PROFILES[actor.voice_idx][0]
+            self.btn_voice_edit.text = vname[:6]
         st = self.studio
         if st.audio_chunks:
             st.voice_engine.process_audio()
