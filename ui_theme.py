@@ -1,5 +1,4 @@
 from media_exports.export_engine import RoundedBtn, ExportDetailsScreen
-from media_exports.export_engine import RoundedBtn, ExportDetailsScreen
 import os
 from kivy.utils import platform
 from kivy.core.window import Window
